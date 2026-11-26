@@ -51,6 +51,7 @@ class FakePanel:
             (0, 0x010000 + MODEL.terminal_table): data.TERMINAL_TABLE,
             (0, 0x010000 + MODEL.terminal_records): data.TERMINAL_RECORDS,
             (0, 0x010000 + MODEL.zone_records): data.ZONE_RECORDS,
+            (0, 0x010000 + MODEL.scenario_records): data.SCENARIO_RECORDS,
         }
 
     def lookup(self, bank: int, address: int, length: int) -> bytes:
@@ -125,6 +126,11 @@ async def test_configuration_of_a_real_1050(panel):
     assert config.zones[1].areas == frozenset({1})
     assert config.zones[16].areas == frozenset({3})
     assert config.zones[22].areas == frozenset({4})
+    # three programmed scenarios: all away; mixed; all disarmed
+    assert sorted(config.scenarios) == [1, 2, 3]
+    assert config.scenarios[1].modes == {1: 1, 2: 1, 3: 1, 4: 1}
+    assert config.scenarios[2].modes == {1: 2, 2: 1, 3: 3, 4: 3}
+    assert config.scenarios[3].modes == {1: 4, 2: 4, 3: 4, 4: 4}
 
 
 async def test_status_of_a_real_1050(panel):
@@ -137,6 +143,8 @@ async def test_status_of_a_real_1050(panel):
     assert all(z.state is ZoneState.STANDBY for z in status.zones.values())
     assert all(z.enabled and not z.alarm_memory for z in status.zones.values())
     assert 5 not in status.zones  # an output, not a zone
+    assert not any(a.alarm for a in status.areas.values())
+    assert status.active_scenarios == frozenset({3})
 
 
 async def test_only_read_requests_are_sent(panel):
@@ -239,3 +247,13 @@ async def test_configuration_and_status_only_read(panel):
     await client.read_status()
     await client.close()
     assert not panel.commands
+
+
+def test_area_alarm_and_memory_bitmaps():
+    from inim.smartliving.parsing import parse_area_status
+    # 10 areas: 6 bytes of nibbles, then bitmaps of 2 bytes
+    raw = bytes.fromhex("14 44 44 44 44 44" "01 00" "00 00" "03 00" "00 00" "00 00")
+    areas = parse_area_status(raw, 10)
+    assert areas[1].state is AreaState.DISARMED and areas[2].state.name == "AWAY"
+    assert areas[1].alarm and not areas[2].alarm
+    assert areas[1].alarm_memory and areas[2].alarm_memory and not areas[3].alarm_memory
