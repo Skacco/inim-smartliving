@@ -17,6 +17,8 @@ from .const import (
     DEFAULT_TIMEOUT,
     FIRMWARE_ADDRESS,
     FIRMWARE_LENGTH,
+    SERIAL_ADDRESS,
+    SERIAL_LENGTH,
     NAME_LENGTH,
     TERMINAL_RECORD_SIZE,
     ZONE_RECORD_SIZE,
@@ -35,6 +37,7 @@ from .parsing import (
     parse_area_status,
     parse_names,
     parse_panel_info,
+    parse_serial,
     parse_terminal_table,
     parse_terminal_types,
     parse_zone_areas,
@@ -91,6 +94,8 @@ class Client:
     async def read_panel_info(self) -> PanelInfo:
         raw = await self._protocol.read(BANK_MAIN, FIRMWARE_ADDRESS, FIRMWARE_LENGTH)
         info = parse_panel_info(raw)
+        serial = parse_serial(await self._protocol.read(BANK_MAIN, SERIAL_ADDRESS, SERIAL_LENGTH))
+        info = PanelInfo(firmware=info.firmware, model=info.model, raw=info.raw, serial=serial)
         self._model = model_from_firmware(info.raw)
         return info
 

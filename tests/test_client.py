@@ -40,6 +40,7 @@ class FakePanel:
         self.result = 0
         self.memory: dict[tuple[int, int], bytes] = {
             (0, 0x004000): firmware,
+            (0, 0x00FEA0): b"1234567890123456",
             (0, 0x002000): data.AREAS_STATUS,
             (0, 0x002001): data.ZONES_STATUS,
             (0, 0x002002): data.ZONES_ENABLED,
@@ -112,6 +113,7 @@ async def test_configuration_of_a_real_1050(panel):
 
     assert config.info.firmware == "6.08"
     assert config.info.model == "1050"
+    assert config.info.serial == "1234567890123456"
     assert config.area_names[1] == "Casa"
     assert config.scenario_names[2] == "Notte"
     # 22 terminals programmed, 5 and 7 are outputs

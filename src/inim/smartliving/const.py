@@ -29,6 +29,9 @@ NAME_LENGTH: Final[int] = 16
 # Live status, the same on every model.
 FIRMWARE_ADDRESS: Final[int] = 0x004000
 FIRMWARE_LENGTH: Final[int] = 12
+# Panel serial number: 16 ASCII digits (read on a 1050 firmware 6.08).
+SERIAL_ADDRESS: Final[int] = 0x00FEA0
+SERIAL_LENGTH: Final[int] = 16
 AREAS_STATUS_ADDRESS: Final[int] = 0x002000
 ZONES_STATUS_ADDRESS: Final[int] = 0x002001
 ZONES_ENABLED_ADDRESS: Final[int] = 0x002002

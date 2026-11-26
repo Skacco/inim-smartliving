@@ -25,6 +25,7 @@ class PanelInfo:
     firmware: str   # e.g. "6.08"
     model: str      # e.g. "1050"
     raw: str        # e.g. "6.08 01050"
+    serial: str | None = None
 
 
 @dataclass(frozen=True)

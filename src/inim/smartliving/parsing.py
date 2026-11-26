@@ -106,3 +106,9 @@ def parse_zone_status(
             alarm_memory=_bit(alarm_memory, index),
         )
     return result
+
+
+def parse_serial(raw: bytes) -> str | None:
+    """16 ASCII digits, or None when the field is empty or not digits."""
+    text = raw.decode("ascii", errors="replace").strip()
+    return text if text.isdigit() else None
