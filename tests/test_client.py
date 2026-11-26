@@ -298,3 +298,17 @@ def test_zone_tamper_value():
     assert [zones[z].state for z in (1, 2, 3, 4)] == [
         ZoneState.TAMPER, ZoneState.STANDBY, ZoneState.OPEN, ZoneState.TAMPER,
     ]
+
+
+def test_event_plausibility():
+    from datetime import datetime
+    from inim.smartliving.models import Event
+    from inim.smartliving.parsing import plausible_events
+    now = datetime(2026, 11, 26)
+    good = Event(1, datetime(2026, 11, 1), 0x8A, frozenset({1}), None, None, 3, b"")
+    future = Event(2, datetime(2030, 1, 1), 0x8A, frozenset(), None, None, None, b"")
+    unknown = Event(3, datetime(2026, 1, 1), 0x77, frozenset(), None, None, None, b"")
+    assert plausible_events([good], now)
+    assert not plausible_events([good, future], now)
+    assert not plausible_events([unknown], now)
+    assert not plausible_events([], now)
