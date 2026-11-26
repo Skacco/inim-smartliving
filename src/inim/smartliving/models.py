@@ -7,7 +7,10 @@ from enum import IntEnum
 class AreaState(IntEnum):
     """Area state nibble in the live status."""
 
-    ARMED = 1
+    NOT_CONFIGURED = 0
+    AWAY = 1
+    STAY = 2
+    INSTANT = 3
     DISARMED = 4
     UNKNOWN = -1
 
