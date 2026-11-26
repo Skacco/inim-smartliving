@@ -1,6 +1,6 @@
 [project]
 name = "inim-smartliving"
-description = "Read-only Python library for INIM SmartLiving alarm panels (local SmartLAN protocol)"
+description = "Python library for INIM SmartLiving alarm panels (local SmartLAN protocol)"
 readme = "README.md"
 requires-python = ">=3.13"
 version = "0.1.0"

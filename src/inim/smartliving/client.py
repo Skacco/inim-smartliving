@@ -2,7 +2,13 @@
 from __future__ import annotations
 
 from .const import (
+    ARM_ADDRESS,
     AREAS_STATUS_ADDRESS,
+    COMMAND_RESULT_BAD_PIN,
+    COMMAND_RESULT_OK,
+    EXCLUDE_ADDRESS,
+    RESET_MEMORY_ADDRESS,
+    SCENARIO_ADDRESS,
     AREAS_STATUS_LENGTH,
     BANK_MAIN,
     BANK_NAMES,
@@ -34,18 +40,30 @@ from .parsing import (
     parse_zone_areas,
     parse_zone_status,
 )
-from .protocol import Protocol, SmartLivingError
+from .commands import (
+    ArmMode,
+    arm_payload,
+    exclude_payload,
+    reset_memory_payload,
+    scenario_payload,
+)
+from .protocol import Protocol, SmartLivingCommandError, SmartLivingError
 
 
 class UnsupportedModelError(SmartLivingError):
     """The panel reported a model this library has no addresses for."""
 
 
+class InvalidPinError(SmartLivingCommandError):
+    """The panel refused the PIN for this command."""
+
+
 class Client:
-    """Reads a SmartLiving panel through its SmartLAN board.
+    """Reads and commands a SmartLiving panel through its SmartLAN board.
 
     Call ``read_configuration()`` once, then ``read_status()`` as often as
-    needed. Every request is a read: nothing is ever written to the panel.
+    needed. Commands (arm, disarm, exclude, scenarios, memory reset) take the
+    user PIN and are never retried.
     """
 
     def __init__(
@@ -141,3 +159,30 @@ class Client:
             areas=parse_area_status(areas_raw, model.areas),
             zones=parse_zone_status(states, enabled, memory, list(self._configuration.zones)),
         )
+
+    async def _command(self, address: int, payload: bytes) -> None:
+        result = await self._protocol.command(address, payload)
+        if result == COMMAND_RESULT_BAD_PIN:
+            raise InvalidPinError("PIN refused by the panel")
+        if result != COMMAND_RESULT_OK:
+            raise SmartLivingCommandError(f"command refused by the panel (result {result:#04x})")
+
+    async def set_areas(self, pin: str, modes: dict[int, ArmMode]) -> None:
+        """Arm or disarm areas, e.g. {1: ArmMode.AWAY, 2: ArmMode.DISARM}."""
+        await self._command(ARM_ADDRESS, arm_payload(pin, modes))
+
+    async def reset_alarm_memory(self, pin: str, areas: set[int]) -> None:
+        await self._command(RESET_MEMORY_ADDRESS, reset_memory_payload(pin, areas))
+
+    async def set_zone_excluded(self, pin: str, zone_id: int, excluded: bool) -> None:
+        if self._configuration is None:
+            await self.read_configuration()
+        assert self._configuration is not None
+        zone = self._configuration.zones.get(zone_id)
+        if zone is None:
+            raise ValueError(f"zone {zone_id} is not programmed")
+        await self._command(EXCLUDE_ADDRESS, exclude_payload(pin, zone.physical_index, excluded))
+
+    async def activate_scenario(self, pin: str, scenario: int) -> None:
+        """Scenario 1-30."""
+        await self._command(SCENARIO_ADDRESS, scenario_payload(pin, scenario))

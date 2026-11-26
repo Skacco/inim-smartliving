@@ -1,17 +1,18 @@
 # inim-smartliving
 
-Python library to read INIM SmartLiving alarm panels over the local network,
+Python library to read and command INIM SmartLiving alarm panels over the local network,
 through the SmartLAN/SI or SmartLAN/G board (TCP port 5004). No cloud.
 
 It backs the SmartLiving support of the
 [Inim Prime](https://github.com/Skacco/inim-prime) Home Assistant integration.
 
-## Read only
+## Reads and commands
 
-Every request the library sends is a read (first frame byte `0x00`), and the
-request builder refuses anything else. On these panels a first byte of `0x01`
-is a write: an unexpected write can lock the panel until it is powered off.
-Commands (arm, disarm, bypass, scenarios) are not part of this version.
+Reading the configuration and the status only sends read requests (first
+frame byte `0x00`). Commands are writes (first byte `0x01`): the library only
+builds the few documented ones (arm/disarm areas, zone exclusion, scenarios,
+alarm memory reset), each with its fixed payload length, and never retries
+them. An unexpected write can lock the panel until it is powered off.
 
 ## Supported panels
 
@@ -27,7 +28,7 @@ The zone areas are read on the 1050 only.
 
 ```python
 import asyncio
-from inim.smartliving import Client
+from inim.smartliving import ArmMode, Client
 
 async def main():
     client = Client("192.168.1.50")          # password="..." if the TCP password is enabled
@@ -37,6 +38,7 @@ async def main():
         print(zone.zone_id, zone.name, sorted(zone.areas))
     status = await client.read_status()
     print(status.areas, status.zones)
+    await client.set_areas("123456", {1: ArmMode.AWAY})   # user PIN
     await client.close()
 
 asyncio.run(main())

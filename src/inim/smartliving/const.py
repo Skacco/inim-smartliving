@@ -1,8 +1,9 @@
 """Protocol constants and per-model memory addresses.
 
-Every address below is read with a plain read request (first frame byte 0x00).
-The library never builds any other kind of request: on these panels a first
-byte of 0x01 is a write, and an unexpected write can lock the panel.
+Reads use first frame byte 0x00. Writes (first byte 0x01) are the panel's
+commands: an unexpected write can lock the panel until it is powered off, so
+the library only builds the few writes listed in COMMANDS, each with its fixed
+payload length.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ DEFAULT_TIMEOUT: Final[float] = 5.0
 PASSWORD_DELAY: Final[float] = 0.4
 
 READ: Final[int] = 0x00
+WRITE: Final[int] = 0x01
 # Largest payload asked for in a single read.
 MAX_READ: Final[int] = 250
 
@@ -35,6 +37,24 @@ AREAS_STATUS_LENGTH: Final[int] = 16
 ZONES_STATUS_LENGTH: Final[int] = 26
 ZONES_ENABLED_LENGTH: Final[int] = 26
 ZONES_ALARM_MEMORY_LENGTH: Final[int] = 28
+
+COMMAND_RESULT_ADDRESS: Final[int] = 0x002004
+COMMAND_RESULT_LENGTH: Final[int] = 1
+COMMAND_RESULT_OK: Final[int] = 0x00
+COMMAND_RESULT_BAD_PIN: Final[int] = 0x01
+
+# Commands: address -> payload length. Every payload starts with the 6-byte PIN.
+ARM_ADDRESS: Final[int] = 0x002006         # PIN + 8 bytes, one nibble per area
+RESET_MEMORY_ADDRESS: Final[int] = 0x002008  # PIN + 2 bytes area mask (LE)
+EXCLUDE_ADDRESS: Final[int] = 0x002009     # PIN + 2 bytes physical index (LE) + 1/0
+SCENARIO_ADDRESS: Final[int] = 0x00200A    # PIN + scenario number (0-based)
+PIN_LENGTH: Final[int] = 6
+COMMANDS: Final[dict[int, int]] = {
+    ARM_ADDRESS: PIN_LENGTH + 8,
+    RESET_MEMORY_ADDRESS: PIN_LENGTH + 2,
+    EXCLUDE_ADDRESS: PIN_LENGTH + 3,
+    SCENARIO_ADDRESS: PIN_LENGTH + 1,
+}
 
 # Configuration memory base: the per-model offsets below are relative to it.
 CONFIG_BASE: Final[int] = 0x010000

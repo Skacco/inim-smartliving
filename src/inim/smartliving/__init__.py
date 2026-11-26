@@ -1,5 +1,6 @@
-"""Read-only Python library for INIM SmartLiving panels (SmartLAN board, TCP 5004)."""
-from .client import Client, UnsupportedModelError
+"""Python library for INIM SmartLiving panels (SmartLAN board, TCP 5004)."""
+from .client import Client, InvalidPinError, UnsupportedModelError
+from .commands import ArmMode
 from .const import MODELS, Model
 from .models import (
     AreaState,
@@ -14,12 +15,16 @@ from .models import (
 )
 from .protocol import (
     SmartLivingChecksumError,
+    SmartLivingCommandError,
     SmartLivingConnectionError,
     SmartLivingError,
 )
 
 __all__ = [
     "MODELS",
+    "ArmMode",
+    "InvalidPinError",
+    "SmartLivingCommandError",
     "AreaState",
     "AreaStatus",
     "Client",

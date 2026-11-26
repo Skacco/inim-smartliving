@@ -7,13 +7,16 @@ import pytest
 
 from inim.smartliving import (
     AreaState,
+    ArmMode,
     Client,
+    InvalidPinError,
     SmartLivingConnectionError,
     UnsupportedModelError,
     ZoneState,
 )
 from inim.smartliving.const import MODELS
-from inim.smartliving.protocol import checksum, read_request
+from inim.smartliving.const import COMMANDS
+from inim.smartliving.protocol import checksum, read_request, write_request
 
 from . import panel_1050 as data
 
@@ -27,9 +30,14 @@ def _names(names: list[str]) -> bytes:
 class FakePanel:
     """Answers read requests from a memory map; records every request."""
 
-    def __init__(self, password: str | None = None, firmware: bytes = data.FIRMWARE) -> None:
+    def __init__(
+        self, password: str | None = None, firmware: bytes = data.FIRMWARE, pin: str = "123456"
+    ) -> None:
         self.password = password
+        self.pin = bytes(int(d) for d in pin).ljust(6, b"\xff")
         self.requests: list[bytes] = []
+        self.commands: list[tuple[int, bytes]] = []
+        self.result = 0
         self.memory: dict[tuple[int, int], bytes] = {
             (0, 0x004000): firmware,
             (0, 0x002000): data.AREAS_STATUS,
@@ -60,11 +68,24 @@ class FakePanel:
             while True:
                 request = await reader.readexactly(8)
                 self.requests.append(request)
-                assert request[0] == 0x00, "only read requests are allowed"
+                assert request[0] in (0x00, 0x01), "unknown request type"
                 assert checksum(request[:7]) == request[7]
                 bank = request[1]
                 address = int.from_bytes(request[2:5], "big")
                 length = request[6]
+                if request[0] == 0x01:
+                    assert bank == 0 and COMMANDS[address] == length
+                    data_in = await reader.readexactly(length)
+                    self.commands.append((address, data_in))
+                    self.result = 0 if data_in[:6] == self.pin else 1
+                    writer.write(bytes([checksum(data_in)]))
+                    await writer.drain()
+                    continue
+                if (bank, address) == (0, 0x002004):
+                    payload = bytes([self.result])
+                    writer.write(payload + bytes([checksum(payload)]))
+                    await writer.drain()
+                    continue
                 payload = self.lookup(bank, address, length)
                 writer.write(payload + bytes([checksum(payload)]))
                 await writer.drain()
@@ -171,3 +192,48 @@ def test_read_request_matches_known_frames():
 def test_read_request_refuses_anything_else(bank, length):
     with pytest.raises(ValueError):
         read_request(bank, 0, length)
+
+
+def test_command_frames_match_known_frames():
+    pin = bytes.fromhex("01020304ffff")
+    # area 1 away, PIN 1234 (documented example)
+    assert write_request(0x002006, pin + bytes.fromhex("0100000000000000")).hex() == (
+        "0100002006000e35" "01020304ffff" "0100000000000000"
+    )
+    assert write_request(0x002008, pin + bytes(2)).hex().startswith("0100002008000831")
+    assert write_request(0x002009, pin + bytes(3)).hex().startswith("0100002009000933")
+    assert write_request(0x00200A, pin + bytes(1)).hex().startswith("010000200a000732")
+
+
+@pytest.mark.parametrize("address, length", [(0x002000, 14), (0x002006, 13), (0x000000, 255), (0x002007, 8)])
+def test_write_request_refuses_unknown_commands(address, length):
+    with pytest.raises(ValueError):
+        write_request(address, bytes(length))
+
+
+async def test_commands(panel):
+    client = Client("127.0.0.1", panel.port)
+    await client.read_configuration()
+    await client.set_areas("123456", {1: ArmMode.AWAY, 4: ArmMode.DISARM})
+    await client.set_zone_excluded("123456", 8, True)
+    await client.activate_scenario("123456", 2)
+    await client.reset_alarm_memory("123456", {1, 3})
+    with pytest.raises(InvalidPinError):
+        await client.set_areas("9999", {1: ArmMode.DISARM})
+    await client.close()
+
+    pin = bytes.fromhex("010203040506")
+    assert panel.commands[:4] == [
+        (0x002006, pin + bytes.fromhex("0140000000000000")),
+        (0x002009, pin + bytes.fromhex("0b0001")),  # zone 8 is at physical index 11
+        (0x00200A, pin + bytes([1])),
+        (0x002008, pin + bytes.fromhex("0500")),
+    ]
+
+
+async def test_configuration_and_status_only_read(panel):
+    client = Client("127.0.0.1", panel.port)
+    await client.read_configuration()
+    await client.read_status()
+    await client.close()
+    assert not panel.commands

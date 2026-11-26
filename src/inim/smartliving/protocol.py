@@ -1,4 +1,4 @@
-"""TCP connection to the SmartLAN board and the read request.
+"""TCP connection to the SmartLAN board, read requests and commands.
 
 A read request is 8 bytes:
 
@@ -7,7 +7,10 @@ A read request is 8 bytes:
 checksum = sum of the first 7 bytes, modulo 256. The panel answers with
 `length` bytes followed by their own checksum.
 
-Only read requests are built here: the first byte is always 0x00.
+A command is an 8-byte write header (first byte 01) followed right away by
+its payload; the panel acknowledges with the checksum of the payload, then
+the result is read at 0x2004. Only the addresses in COMMANDS, each with its
+fixed payload length, can be written.
 """
 from __future__ import annotations
 
@@ -17,9 +20,13 @@ import logging
 from .const import (
     DEFAULT_PORT,
     DEFAULT_TIMEOUT,
+    COMMAND_RESULT_ADDRESS,
+    COMMAND_RESULT_LENGTH,
+    COMMANDS,
     MAX_READ,
     PASSWORD_DELAY,
     READ,
+    WRITE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +48,10 @@ class SmartLivingChecksumError(SmartLivingError):
     """An answer did not match its checksum."""
 
 
+class SmartLivingCommandError(SmartLivingError):
+    """The panel did not acknowledge a command or refused it."""
+
+
 def checksum(data: bytes) -> int:
     return sum(data) & 0xFF
 
@@ -55,6 +66,17 @@ def read_request(bank: int, address: int, length: int) -> bytes:
         raise ValueError(f"length {length} out of range 1-{MAX_READ}")
     frame = bytes([READ, bank]) + address.to_bytes(3, "big") + bytes([0x00, length])
     return frame + bytes([checksum(frame)])
+
+
+def write_request(address: int, payload: bytes) -> bytes:
+    """Build a command: write header + payload. Only known commands."""
+    expected = COMMANDS.get(address)
+    if expected is None:
+        raise ValueError(f"{address:#x} is not a known command address")
+    if len(payload) != expected:
+        raise ValueError(f"command {address:#x} takes {expected} bytes, got {len(payload)}")
+    header = bytes([WRITE, 0x00]) + address.to_bytes(3, "big") + bytes([0x00, len(payload)])
+    return header + bytes([checksum(header)]) + payload
 
 
 class Protocol:
@@ -137,3 +159,21 @@ class Protocol:
                     )
                 data += payload
         return bytes(data)
+
+    async def command(self, address: int, payload: bytes) -> int:
+        """Send a command and return the result byte read at 0x2004.
+
+        Never retried: if the acknowledgement does not come, the connection
+        is closed so nothing else sent later can be taken as command data.
+        """
+        request = write_request(address, payload)
+        async with self._lock:
+            ack = await self._exchange(request, 1)
+            if ack[0] != checksum(payload):
+                # Seen on some panels (ack 0x00): the result below still tells.
+                _LOGGER.debug("command %#x: ack %#04x, expected %#04x", address, ack[0], checksum(payload))
+            raw = await self._exchange(
+                read_request(0x00, COMMAND_RESULT_ADDRESS, COMMAND_RESULT_LENGTH),
+                COMMAND_RESULT_LENGTH + 1,
+            )
+        return raw[0]
