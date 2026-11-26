@@ -1,0 +1,173 @@
+"""Client against a simulated SmartLiving 1050 built from a real panel's data."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from inim.smartliving import (
+    AreaState,
+    Client,
+    SmartLivingConnectionError,
+    UnsupportedModelError,
+    ZoneState,
+)
+from inim.smartliving.const import MODELS
+from inim.smartliving.protocol import checksum, read_request
+
+from . import panel_1050 as data
+
+MODEL = MODELS["1050"]
+
+
+def _names(names: list[str]) -> bytes:
+    return b"".join(n.encode("ascii").ljust(16, b" ") for n in names)
+
+
+class FakePanel:
+    """Answers read requests from a memory map; records every request."""
+
+    def __init__(self, password: str | None = None, firmware: bytes = data.FIRMWARE) -> None:
+        self.password = password
+        self.requests: list[bytes] = []
+        self.memory: dict[tuple[int, int], bytes] = {
+            (0, 0x004000): firmware,
+            (0, 0x002000): data.AREAS_STATUS,
+            (0, 0x002001): data.ZONES_STATUS,
+            (0, 0x002002): data.ZONES_ENABLED,
+            (0, 0x002003): data.ZONES_ALARM_MEMORY,
+            (1, MODEL.area_names): _names(data.AREA_NAMES),
+            (1, MODEL.zone_names): _names(data.ZONE_NAMES),
+            (1, MODEL.scenario_names): _names(data.SCENARIO_NAMES),
+            (0, 0x010000 + MODEL.terminal_table): data.TERMINAL_TABLE,
+            (0, 0x010000 + MODEL.terminal_records): data.TERMINAL_RECORDS,
+            (0, 0x010000 + MODEL.zone_records): data.ZONE_RECORDS,
+        }
+
+    def lookup(self, bank: int, address: int, length: int) -> bytes:
+        for (b, start), block in self.memory.items():
+            if b == bank and start <= address and address + length <= start + len(block):
+                return block[address - start:address - start + length]
+        return bytes(length)
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            if self.password:
+                sent = await reader.readexactly(len(self.password))
+                if sent != self.password.encode():
+                    writer.close()
+                    return
+            while True:
+                request = await reader.readexactly(8)
+                self.requests.append(request)
+                assert request[0] == 0x00, "only read requests are allowed"
+                assert checksum(request[:7]) == request[7]
+                bank = request[1]
+                address = int.from_bytes(request[2:5], "big")
+                length = request[6]
+                payload = self.lookup(bank, address, length)
+                writer.write(payload + bytes([checksum(payload)]))
+                await writer.drain()
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            writer.close()
+
+
+@pytest.fixture
+async def panel():
+    fake = FakePanel()
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    fake.port = server.sockets[0].getsockname()[1]
+    yield fake
+    server.close()
+    await server.wait_closed()
+
+
+async def test_configuration_of_a_real_1050(panel):
+    client = Client("127.0.0.1", panel.port)
+    config = await client.read_configuration()
+    await client.close()
+
+    assert config.info.firmware == "6.08"
+    assert config.info.model == "1050"
+    assert config.area_names[1] == "Casa"
+    assert config.scenario_names[2] == "Notte"
+    # 22 terminals programmed, 5 and 7 are outputs
+    assert sorted(config.outputs) == [5, 7]
+    assert sorted(config.zones) == [z for z in range(1, 23) if z not in (5, 7)]
+    assert config.zones[1].name == "Zona prova 01"
+    assert config.zones[1].physical_index == 1
+    assert config.zones[8].physical_index == 11
+    assert config.zones[1].areas == frozenset({1})
+    assert config.zones[16].areas == frozenset({3})
+    assert config.zones[22].areas == frozenset({4})
+
+
+async def test_status_of_a_real_1050(panel):
+    client = Client("127.0.0.1", panel.port)
+    status = await client.read_status()
+    await client.close()
+
+    assert {a.state for a in status.areas.values()} == {AreaState.DISARMED}
+    assert len(status.areas) == 10
+    assert all(z.state is ZoneState.STANDBY for z in status.zones.values())
+    assert all(z.enabled and not z.alarm_memory for z in status.zones.values())
+    assert 5 not in status.zones  # an output, not a zone
+
+
+async def test_only_read_requests_are_sent(panel):
+    client = Client("127.0.0.1", panel.port)
+    await client.read_configuration()
+    await client.read_status()
+    await client.close()
+
+    assert panel.requests
+    assert all(r[0] == 0x00 and r[1] in (0, 1) for r in panel.requests)
+
+
+async def test_password_is_sent_first():
+    fake = FakePanel(password="segreto")
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        client = Client("127.0.0.1", port, password="segreto")
+        info = await client.read_panel_info()
+        await client.close()
+        assert info.model == "1050"
+
+        wrong = Client("127.0.0.1", port, password="sbagliata", timeout=1)
+        with pytest.raises(SmartLivingConnectionError):
+            await wrong.read_panel_info()
+        await wrong.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_unknown_model_is_refused():
+    fake = FakePanel(firmware=b"6.08 09999  ")
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        client = Client("127.0.0.1", port)
+        with pytest.raises(UnsupportedModelError):
+            await client.read_configuration()
+        await client.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_read_request_matches_known_frames():
+    # Frames used by existing SmartLiving integrations on a 1050.
+    assert read_request(0, 0x004000, 12).hex() == "0000004000000c4c"
+    assert read_request(1, 0x0100A0, 250).hex() == "00010100a000fa9c"
+    assert read_request(0, 0x0178FD, 130).hex() == "00000178fd0082f8"
+    assert read_request(0, 0x002001, 26).hex() == "0000002001001a3b"
+
+
+@pytest.mark.parametrize("bank, length", [(2, 1), (0x10, 1), (0, 0), (0, 251)])
+def test_read_request_refuses_anything_else(bank, length):
+    with pytest.raises(ValueError):
+        read_request(bank, 0, length)
