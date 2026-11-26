@@ -52,6 +52,15 @@ class FakePanel:
             (0, 0x010000 + MODEL.terminal_records): data.TERMINAL_RECORDS,
             (0, 0x010000 + MODEL.zone_records): data.ZONE_RECORDS,
             (0, 0x010000 + MODEL.scenario_records): data.SCENARIO_RECORDS,
+            (0, 0x004014): bytes.fromhex("0000a000e006000a400be00b200d6013501430160017"),
+            (1, 0x011700): _names(["Sirena int", "Uscita 1", "Uscita 2"]),
+            (0, 0x001FFE): bytes.fromhex("0300 0000"),
+            # newest event at ((3 - 1) * 9 + 0x9204) = 0x9216, then 0x920D, 0x9204
+            (1, 0x019204): (
+                bytes.fromhex("10000000" "0100" "05" "02" "8a")     # area 1 armed by user 5
+                + bytes.fromhex("20000000" "0100" "06" "00" "80")   # zone 7 alarm, area 1
+                + bytes.fromhex("30000000" "0000" "01" "00" "9e")   # scenario 2
+            ),
         }
 
     def lookup(self, bank: int, address: int, length: int) -> bytes:
@@ -118,7 +127,7 @@ async def test_configuration_of_a_real_1050(panel):
     assert config.area_names[1] == "Casa"
     assert config.scenario_names[2] == "Notte"
     # 22 terminals programmed, 5 and 7 are outputs
-    assert sorted(config.outputs) == [5, 7]
+    assert {5, 7} <= set(config.outputs)
     assert sorted(config.zones) == [z for z in range(1, 23) if z not in (5, 7)]
     assert config.zones[1].name == "Zona prova 01"
     assert config.zones[1].physical_index == 1
@@ -131,6 +140,10 @@ async def test_configuration_of_a_real_1050(panel):
     assert config.scenarios[1].modes == {1: 1, 2: 1, 3: 1, 4: 1}
     assert config.scenarios[2].modes == {1: 2, 2: 1, 3: 3, 4: 3}
     assert config.scenarios[3].modes == {1: 4, 2: 4, 3: 4, 4: 4}
+    # terminal outputs 5 and 7, then relay, OC1, OC2 named from the panel
+    assert sorted(config.outputs) == [5, 7, 51, 52, 53]
+    assert config.outputs[51].name == "Sirena int" and config.outputs[51].physical_index == 0
+    assert config.outputs[5].physical_index == 7 and not config.outputs[5].fixed
 
 
 async def test_status_of_a_real_1050(panel):
@@ -215,7 +228,7 @@ def test_command_frames_match_known_frames():
     assert write_request(0x00200A, pin + bytes(1)).hex().startswith("010000200a000732")
 
 
-@pytest.mark.parametrize("address, length", [(0x002000, 14), (0x002006, 13), (0x000000, 255), (0x002007, 8)])
+@pytest.mark.parametrize("address, length", [(0x002000, 14), (0x002006, 13), (0x000000, 255), (0x002007, 7)])
 def test_write_request_refuses_unknown_commands(address, length):
     with pytest.raises(ValueError):
         write_request(address, bytes(length))
@@ -257,3 +270,31 @@ def test_area_alarm_and_memory_bitmaps():
     assert areas[1].state is AreaState.DISARMED and areas[2].state.name == "AWAY"
     assert areas[1].alarm and not areas[2].alarm
     assert areas[1].alarm_memory and areas[2].alarm_memory and not areas[3].alarm_memory
+
+
+async def test_output_states_and_events(panel):
+    # output block of a 1050 starts at byte 20: terminal 5 = bit 4, OC1 = bit 51
+    memory = bytearray(28)
+    memory[20] = 1 << 4
+    memory[20 + 51 // 8] |= 1 << (51 % 8)
+    panel.memory[(0, 0x002003)] = bytes(memory)
+    client = Client("127.0.0.1", panel.port)
+    status = await client.read_status()
+    events = await client.read_events(10)
+    await client.set_output("123456", 7, True)
+    await client.close()
+
+    assert status.outputs == {5: True, 7: False, 51: False, 52: True, 53: False}
+    assert [e.code for e in events] == [0x9E, 0x80, 0x8A]
+    assert events[0].scenario == 2
+    assert events[1].zone == 7 and events[1].areas == frozenset({1})
+    assert events[2].user == 5 and events[2].timestamp.year == 2000
+    assert panel.commands[-1] == (0x002007, bytes.fromhex("010203040506") + bytes([9, 1]))
+
+
+def test_zone_tamper_value():
+    from inim.smartliving.parsing import parse_zone_status
+    zones = parse_zone_status(bytes([0b11_10_01_11]), b"\xff", b"\x00", [1, 2, 3, 4])
+    assert [zones[z].state for z in (1, 2, 3, 4)] == [
+        ZoneState.TAMPER, ZoneState.STANDBY, ZoneState.OPEN, ZoneState.TAMPER,
+    ]
