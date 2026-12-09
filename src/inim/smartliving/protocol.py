@@ -92,7 +92,11 @@ class Protocol:
         port: int = DEFAULT_PORT,
         password: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        logger: logging.Logger | None = None,
     ) -> None:
+        # whoever uses the library can pass its own logger (e.g. the Home
+        # Assistant integration's), so its debug logging shows this one too
+        self._log = logger or _LOGGER
         self._host = host
         self._port = port
         self._password = password or None
@@ -107,14 +111,17 @@ class Protocol:
 
     async def connect(self) -> None:
         await self.close()
+        self._log.debug("connecting to %s:%s", self._host, self._port)
         try:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(self._host, self._port), self._timeout
             )
         except (OSError, TimeoutError) as err:
+            self._log.debug("cannot connect to %s:%s: %r", self._host, self._port, err)
             raise SmartLivingConnectionError(
                 f"cannot connect to {self._host}:{self._port}: {err}"
             ) from err
+        self._log.debug("connected%s", " (sending the TCP password)" if self._password else "")
         if self._password:
             # Sent as plain ASCII right after connecting.
             self._writer.write(self._password.encode("ascii"))
@@ -137,10 +144,14 @@ class Protocol:
         try:
             self._writer.write(request)
             await self._writer.drain()
-            return await asyncio.wait_for(
+            self._log.debug("TX %s", request.hex(" "))
+            answer = await asyncio.wait_for(
                 self._reader.readexactly(answer_length), self._timeout
             )
+            self._log.debug("RX %s", answer.hex(" "))
+            return answer
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as err:
+            self._log.debug("no answer (%d bytes expected): %r", answer_length, err)
             await self.close()
             raise SmartLivingConnectionError(f"no answer from the panel: {err!r}") from err
 
@@ -171,7 +182,7 @@ class Protocol:
             ack = await self._exchange(request, 1)
             if ack[0] != checksum(payload):
                 # Seen on some panels (ack 0x00): the result below still tells.
-                _LOGGER.debug("command %#x: ack %#04x, expected %#04x", address, ack[0], checksum(payload))
+                self._log.debug("command %#x: ack %#04x, expected %#04x", address, ack[0], checksum(payload))
             raw = await self._exchange(
                 read_request(0x00, COMMAND_RESULT_ADDRESS, COMMAND_RESULT_LENGTH),
                 COMMAND_RESULT_LENGTH + 1,

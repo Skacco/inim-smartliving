@@ -1,6 +1,8 @@
 """High-level read-only client for a SmartLiving panel."""
 from __future__ import annotations
 
+import logging
+
 from .const import (
     ARM_ADDRESS,
     AREAS_STATUS_ADDRESS,
@@ -92,8 +94,9 @@ class Client:
         port: int = DEFAULT_PORT,
         password: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        logger: logging.Logger | None = None,
     ) -> None:
-        self._protocol = Protocol(host, port, password, timeout)
+        self._protocol = Protocol(host, port, password, timeout, logger)
         self._model: Model | None = None
         self._configuration: Configuration | None = None
 
