@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from . import crypto
 from .const import (
     DEFAULT_PORT,
     DEFAULT_TIMEOUT,
@@ -93,6 +94,7 @@ class Protocol:
         password: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         logger: logging.Logger | None = None,
+        username: str | None = None,
     ) -> None:
         # whoever uses the library can pass its own logger (e.g. the Home
         # Assistant integration's), so its debug logging shows this one too
@@ -101,6 +103,11 @@ class Protocol:
         self._port = port
         self._password = password or None
         self._timeout = timeout
+        # With a username this is a SmartLAN/G board: the same protocol, but
+        # every message wrapped in AES-128-CBC and no plain password handshake.
+        self._key = (
+            crypto.session_key(username, password or "") if username else None
+        )
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
@@ -121,6 +128,10 @@ class Protocol:
             raise SmartLivingConnectionError(
                 f"cannot connect to {self._host}:{self._port}: {err}"
             ) from err
+        if self._key is not None:
+            # SmartLAN/G: no plain handshake, messages are encrypted instead.
+            self._log.debug("connected (SmartLAN/G, encrypted)")
+            return
         self._log.debug("connected%s", " (sending the TCP password)" if self._password else "")
         if self._password:
             # Sent as plain ASCII right after connecting.
@@ -142,12 +153,22 @@ class Protocol:
             await self.connect()
         assert self._reader is not None and self._writer is not None
         try:
-            self._writer.write(request)
+            if self._key is not None:
+                # SmartLAN/G: the request goes out encrypted, the answer comes
+                # back encrypted and padded; the plaintext is logged either way.
+                wire_request = crypto.encrypt(request, self._key)
+                wire_length = crypto.wire_length(answer_length)
+            else:
+                wire_request = request
+                wire_length = answer_length
+            self._writer.write(wire_request)
             await self._writer.drain()
             self._log.debug("TX %s", request.hex(" "))
             answer = await asyncio.wait_for(
-                self._reader.readexactly(answer_length), self._timeout
+                self._reader.readexactly(wire_length), self._timeout
             )
+            if self._key is not None:
+                answer = crypto.decrypt(answer, self._key)[:answer_length]
             self._log.debug("RX %s", answer.hex(" "))
             return answer
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as err:
@@ -162,12 +183,17 @@ class Protocol:
             while len(data) < length:
                 size = min(MAX_READ, length - len(data))
                 part_address = address + len(data)
-                raw = await self._exchange(read_request(bank, part_address, size), size + 1)
-                payload, received = raw[:-1], raw[-1]
-                if checksum(payload) != received:
-                    raise SmartLivingChecksumError(
-                        f"bad checksum at {bank:02x}:{part_address:06x}"
-                    )
+                if self._key is None:
+                    # SmartLAN/SI: the answer carries a trailing checksum byte.
+                    raw = await self._exchange(read_request(bank, part_address, size), size + 1)
+                    payload, received = raw[:-1], raw[-1]
+                    if checksum(payload) != received:
+                        raise SmartLivingChecksumError(
+                            f"bad checksum at {bank:02x}:{part_address:06x}"
+                        )
+                else:
+                    # SmartLAN/G: AES already guards integrity, no checksum byte.
+                    payload = await self._exchange(read_request(bank, part_address, size), size)
                 data += payload
         return bytes(data)
 
@@ -183,8 +209,10 @@ class Protocol:
             if ack[0] != checksum(payload):
                 # Seen on some panels (ack 0x00): the result below still tells.
                 self._log.debug("command %#x: ack %#04x, expected %#04x", address, ack[0], checksum(payload))
+            # /SI answers the result with a trailing checksum byte, /G does not.
+            result_length = COMMAND_RESULT_LENGTH + (1 if self._key is None else 0)
             raw = await self._exchange(
                 read_request(0x00, COMMAND_RESULT_ADDRESS, COMMAND_RESULT_LENGTH),
-                COMMAND_RESULT_LENGTH + 1,
+                result_length,
             )
         return raw[0]

@@ -16,6 +16,7 @@ from inim.smartliving import (
 )
 from inim.smartliving.const import MODELS
 from inim.smartliving.const import COMMANDS
+from inim.smartliving import crypto
 from inim.smartliving.protocol import checksum, read_request, write_request
 
 from . import panel_1050 as data
@@ -168,6 +169,52 @@ async def test_only_read_requests_are_sent(panel):
 
     assert panel.requests
     assert all(r[0] == 0x00 and r[1] in (0, 1) for r in panel.requests)
+
+
+class FakeGPanel(FakePanel):
+    """A SmartLAN/G panel: same data, every message wrapped in AES-128-CBC.
+
+    No password handshake, and answers carry no trailing checksum byte.
+    """
+
+    def __init__(self, username: str = "installer", password: str = "panel-secret", **kw) -> None:
+        super().__init__(**kw)
+        self.key = crypto.session_key(username, password)
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                block = await reader.readexactly(16)  # read requests are one block
+                request = crypto.decrypt(block, self.key)
+                self.requests.append(request)
+                assert checksum(request[:7]) == request[7]
+                bank, address, length = request[1], int.from_bytes(request[2:5], "big"), request[6]
+                payload = self.lookup(bank, address, length)  # no checksum byte on /G
+                writer.write(crypto.encrypt(payload, self.key))
+                await writer.drain()
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            writer.close()
+
+
+async def test_smartlan_g_reads_over_aes():
+    fake = FakeGPanel()
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        client = Client("127.0.0.1", port, username="installer", password="panel-secret")
+        config = await client.read_configuration()
+        status = await client.read_status()
+        await client.close()
+        assert config.info.model == "1050"
+        assert config.area_names[1] == "Casa"
+        assert {a.state for a in status.areas.values()} == {AreaState.DISARMED}
+        # the panel really received encrypted traffic: the plaintext never on the wire
+        assert fake.requests and all(r[0] == 0x00 for r in fake.requests)
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 async def test_password_is_sent_first():

@@ -8,7 +8,9 @@ license = { text = "GPLv3" }
 authors = [
     { name = "Skacco" }
 ]
-dependencies = []
+dependencies = [
+    "cryptography",
+]
 
 [project.optional-dependencies]
 dev = [

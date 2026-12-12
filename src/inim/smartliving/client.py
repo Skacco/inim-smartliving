@@ -95,8 +95,9 @@ class Client:
         password: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         logger: logging.Logger | None = None,
+        username: str | None = None,
     ) -> None:
-        self._protocol = Protocol(host, port, password, timeout, logger)
+        self._protocol = Protocol(host, port, password, timeout, logger, username=username)
         self._model: Model | None = None
         self._configuration: Configuration | None = None
 
