@@ -125,7 +125,8 @@ class Client:
         return parse_names(raw, count)
 
     async def _config(self, offset: int, length: int) -> bytes:
-        return await self._protocol.read(BANK_MAIN, CONFIG_BASE + offset, length)
+        assert self._model is not None
+        return await self._protocol.read(BANK_MAIN, self._model.config_base + offset, length)
 
     async def read_configuration(self) -> Configuration:
         """Model, names, zones (with their areas) and outputs."""
@@ -192,7 +193,7 @@ class Client:
         output_names_offset = parse_name_pointer(pointers, OUTPUT_NAMES_POINTER - NAME_POINTERS_ADDRESS)
         fixed_names: dict[int, str] = {}
         if output_names_offset:
-            fixed_names = await self._names(CONFIG_BASE + output_names_offset, FIXED_OUTPUTS)
+            fixed_names = await self._names(model.config_base + output_names_offset, FIXED_OUTPUTS)
         for j, default in enumerate(("Relè", "OC1", "OC2")):
             output_id = model.zones + 1 + j
             outputs[output_id] = Output(
@@ -254,7 +255,7 @@ class Client:
             address = event_address(pointer, back, EVENT_BASE, EVENT_LENGTH)
             if address is None:
                 break
-            data = await self._protocol.read(BANK_NAMES, CONFIG_BASE + address, EVENT_LENGTH)
+            data = await self._protocol.read(BANK_NAMES, model.config_base + address, EVENT_LENGTH)
             if not any(data):
                 break
             events.append(parse_event(data, address, model.areas))

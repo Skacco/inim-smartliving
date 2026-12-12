@@ -25,6 +25,7 @@ from .const import (
     COMMAND_RESULT_LENGTH,
     COMMANDS,
     MAX_READ,
+    MAX_READ_G,
     PASSWORD_DELAY,
     READ,
     WRITE,
@@ -180,8 +181,9 @@ class Protocol:
         """Read `length` bytes (any size) starting at `address` in `bank`."""
         data = bytearray()
         async with self._lock:
+            limit = MAX_READ if self._key is None else MAX_READ_G
             while len(data) < length:
-                size = min(MAX_READ, length - len(data))
+                size = min(limit, length - len(data))
                 part_address = address + len(data)
                 if self._key is None:
                     # SmartLAN/SI: the answer carries a trailing checksum byte.

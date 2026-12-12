@@ -254,10 +254,11 @@ async def test_unknown_model_is_refused():
 
 
 async def test_unverified_model_falls_back_to_areas_only():
-    # A 10100 on firmware 6.07: the scenario table address of the 6.09 dump
-    # makes the panel hang up. The areas must still come through.
+    # A model not verified yet whose scenario table address makes the panel
+    # hang up (as the 6.09 addresses did on a 10100 with firmware 6.07).
+    # The areas must still come through.
     fake = FakePanel(firmware=b"6.07 10100  ")
-    fake.closes.add((0, 0x010000 + 0xC81F))
+    fake.closes.add((0, 0xFF0000 + 0xC81F))
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:

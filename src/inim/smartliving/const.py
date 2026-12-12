@@ -19,6 +19,8 @@ READ: Final[int] = 0x00
 WRITE: Final[int] = 0x01
 # Largest payload asked for in a single read.
 MAX_READ: Final[int] = 250
+# SmartLAN/G: SmartLeague never reads more than 200 bytes at once over it.
+MAX_READ_G: Final[int] = 200
 
 # Banks (second frame byte).
 BANK_MAIN: Final[int] = 0x00   # live status and configuration
@@ -116,13 +118,19 @@ class Model:
     scenario_record_size: int
     verified: bool          # read on a real panel of this model
     events: bool = False    # event log read on a real panel of this model
+    # where the configuration memory starts (bank 0, and bank 1 for the
+    # name tables pointed to from 0x4014): 0x010000 on the 1050, 0xFF0000
+    # on the 10100
+    config_base: int = 0x010000
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.
-# 10100: addresses from a SmartLiving 10100 firmware 6.09 dump (other project).
+# 10100: offsets from a SmartLiving 10100 firmware 6.09 dump (other project);
+# on a real 10100 (firmware 6.07) they hold at base 0xFF0000 in both banks,
+# zone areas included.
 # 515/505: names like the 1050, terminal table and records from the installer
 # memory map; not read on a real panel yet.
-# zone_records (area of each zone) is known only for the 1050.
+# zone_records (area of each zone) is known only for the 1050 and the 10100.
 MODELS: Final[dict[str, Model]] = {
     "1050": Model(
         name="SmartLiving 1050", areas=10, zones=50, scenarios=30, physical_terminals=130,
@@ -133,10 +141,10 @@ MODELS: Final[dict[str, Model]] = {
     ),
     "10100": Model(
         name="SmartLiving 10100", areas=15, zones=100, scenarios=30, physical_terminals=240,
-        area_names=0x010000, zone_names=0x0100F0, scenario_names=0x012350,
-        terminal_table=0xCF75, terminal_records=0x90CD, zone_records=None,
+        area_names=0xFF0000, zone_names=0xFF00F0, scenario_names=0xFF2350,
+        terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
-        verified=False,
+        verified=False, config_base=0xFF0000,
     ),
     "515": Model(
         name="SmartLiving 515", areas=10, zones=20, scenarios=30, physical_terminals=70,
