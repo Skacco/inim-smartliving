@@ -81,6 +81,9 @@ class Configuration:
     zones: dict[int, Zone]
     outputs: dict[int, Output]
     scenarios: dict[int, Scenario] = field(default_factory=dict)  # programmed only
+    # True when the model's addresses did not work on this panel (a model not
+    # yet verified, or another firmware): only the areas are known.
+    partial: bool = False
 
 
 @dataclass(frozen=True)

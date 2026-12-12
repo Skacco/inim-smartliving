@@ -39,6 +39,7 @@ class FakePanel:
         self.requests: list[bytes] = []
         self.commands: list[tuple[int, bytes]] = []
         self.result = 0
+        self.closes: set[tuple[int, int]] = set()  # reads the panel answers by hanging up
         self.memory: dict[tuple[int, int], bytes] = {
             (0, 0x004000): firmware,
             (0, 0x00FEA0): b"1234567890123456",
@@ -98,6 +99,8 @@ class FakePanel:
                     writer.write(payload + bytes([checksum(payload)]))
                     await writer.drain()
                     continue
+                if (bank, address) in self.closes:
+                    return
                 payload = self.lookup(bank, address, length)
                 writer.write(payload + bytes([checksum(payload)]))
                 await writer.drain()
@@ -250,6 +253,27 @@ async def test_unknown_model_is_refused():
         await server.wait_closed()
 
 
+async def test_unverified_model_falls_back_to_areas_only():
+    # A 10100 on firmware 6.07: the scenario table address of the 6.09 dump
+    # makes the panel hang up. The areas must still come through.
+    fake = FakePanel(firmware=b"6.07 10100  ")
+    fake.closes.add((0, 0x010000 + 0xC81F))
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        client = Client("127.0.0.1", port)
+        config = await client.read_configuration()
+        assert config.partial
+        assert config.zones == {} and config.outputs == {} and config.scenarios == {}
+        status = await client.read_status()
+        assert status.areas
+        assert await client.read_memory(0, 0x004000, 12) == b"6.07 10100  "
+        await client.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 def test_read_request_matches_known_frames():
     # Frames used by existing SmartLiving integrations on a 1050.
     assert read_request(0, 0x004000, 12).hex() == "0000004000000c4c"
@@ -258,7 +282,7 @@ def test_read_request_matches_known_frames():
     assert read_request(0, 0x002001, 26).hex() == "0000002001001a3b"
 
 
-@pytest.mark.parametrize("bank, length", [(2, 1), (0x10, 1), (0, 0), (0, 251)])
+@pytest.mark.parametrize("bank, length", [(5, 1), (0x10, 1), (0, 0), (0, 251)])
 def test_read_request_refuses_anything_else(bank, length):
     with pytest.raises(ValueError):
         read_request(bank, 0, length)

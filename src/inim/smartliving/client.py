@@ -134,6 +134,24 @@ class Client:
         if model is None:
             raise UnsupportedModelError(f"unsupported panel {info.raw!r}")
 
+        try:
+            self._configuration = await self._read_tables(info, model)
+        except SmartLivingError as err:
+            if model.verified:
+                raise
+            # Addresses of a model not verified on a real panel, or of another
+            # firmware: keep the areas (the live status addresses are the same
+            # on every model) so the panel can still be studied.
+            self._protocol._log.warning(
+                "%s %s: configuration not readable at the known addresses (%s); "
+                "areas only", model.name, info.firmware, err,
+            )
+            self._configuration = Configuration(
+                info=info, area_names={}, scenario_names={}, zones={}, outputs={}, partial=True,
+            )
+        return self._configuration
+
+    async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
         area_names = await self._names(model.area_names, model.areas)
         zone_names = await self._names(model.zone_names, model.zones)
         scenario_names = await self._names(model.scenario_names, model.scenarios)
@@ -182,7 +200,7 @@ class Client:
                 state_bit=model.zones + j, fixed=True,
             )
 
-        self._configuration = Configuration(
+        return Configuration(
             info=info,
             area_names=area_names,
             scenario_names=scenario_names,
@@ -190,7 +208,10 @@ class Client:
             outputs=outputs,
             scenarios=scenarios,
         )
-        return self._configuration
+
+    async def read_memory(self, bank: int, address: int, length: int) -> bytes:
+        """Raw read, for troubleshooting (banks 0-4). Only reads."""
+        return await self._protocol.read(bank, address, length)
 
     async def read_status(self) -> Status:
         """Live state of areas and of the configured zones."""

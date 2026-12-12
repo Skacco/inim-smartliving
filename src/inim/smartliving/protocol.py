@@ -59,7 +59,7 @@ def checksum(data: bytes) -> int:
 
 def read_request(bank: int, address: int, length: int) -> bytes:
     """Build a read request. Raises ValueError outside the safe range."""
-    if bank not in (0x00, 0x01):
+    if not 0x00 <= bank <= 0x04:
         raise ValueError(f"unknown bank {bank:#04x}")
     if not 0 <= address <= 0xFFFFFF:
         raise ValueError(f"address {address:#x} out of range")
