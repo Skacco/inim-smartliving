@@ -10,6 +10,7 @@ from inim.smartliving import (
     ArmMode,
     Client,
     InvalidPinError,
+    SmartLivingCommandError,
     SmartLivingConnectionError,
     UnsupportedModelError,
     ZoneState,
@@ -120,39 +121,42 @@ async def panel():
     await server.wait_closed()
 
 
-async def test_firmware_5_layout_from_the_name_pointers():
-    """1050 firmware 5.11: the name pointers are 0x8100 further on and the
-    memory starts at 0x000000 (names at 0x8100, configuration at 0x00xxxx)."""
+def _records(names: list[str]) -> bytes:
+    """42-byte records with the 16-byte name first (firmware 5.x)."""
+    return b"".join(n.encode("ascii").ljust(16, b" ") + bytes(26) for n in names)
+
+
+async def test_firmware_5_names_from_the_records():
+    """1050 firmware 5.11: name pointers 0x8100 further on, names in records."""
     fake = FakePanel(firmware=b"5.11 01050  ")
-    shift, old = 0x8100, MODEL.config_base
-    moved: dict[tuple[int, int], bytes] = {}
-    for (bank, address), block in fake.memory.items():
-        if address >= old and (bank == 1 or address - old >= 0x5000):
-            address = address - old + (shift if bank == 1 else 0)
-        moved[(bank, address)] = block
     pointers = bytes.fromhex("0000a000e006000a400be00b200d6013501430160017")
-    moved[(0, 0x004014)] = b"".join(
-        (int.from_bytes(pointers[i:i + 2], "little") + shift).to_bytes(2, "little") for i in range(0, 22, 2)
+    fake.memory = {k: v for k, v in fake.memory.items() if k[0] == 0 and k[1] < 0x010000}
+    fake.memory[(0, 0x004014)] = b"".join(
+        (int.from_bytes(pointers[i:i + 2], "little") + 0x8100).to_bytes(2, "little") for i in range(0, 22, 2)
     )
-    fake.memory = moved
+    fake.memory[(1, 0x17070)] = _records(["TOTALE", "DISINSERITO"] + [f"SCENARIO   {n:03d}" for n in range(3, 31)])
+    fake.memory[(1, 0x17B92)] = _records(["PORTA INGRESSO", "", "SAB. SIRENA"] + [""] * 47)
+    fake.memory[(1, 0x196B4)] = _records(["A1-PERIM CAMERE", "A2-VOL.APPART."] + [f"Area {n}" for n in range(3, 11)])
+    fake.memory[(1, 0x19518)] = _names(["SIRENA", "USCITA     001", "OUT 2 TERMOSTATO"])
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:
         client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
         config = await client.read_configuration()
         events = await client.read_events(10)
+        with pytest.raises(SmartLivingCommandError):
+            await client.set_zone_excluded("123456", 1, True)
         await client.close()
     finally:
         server.close()
         await server.wait_closed()
 
-    # the event log moved with the names: 0x019204 -> 0x011304
-    assert len(events) == 3
-    assert config.area_names[1] == "Casa"
-    assert config.scenario_names[2] == "Notte"
-    assert config.zones[1].name == "Zona prova 01"
-    assert config.zones[16].areas == frozenset({3})
-    assert config.scenarios[2].modes == {1: 2, 2: 1, 3: 3, 4: 3}
-    assert config.outputs[51].name == "Sirena int"
+    assert config.area_names[1] == "A1-PERIM CAMERE"
+    assert config.zones[1].name == "PORTA INGRESSO"
+    assert config.zones[2].name == "" and config.zones[3].name == "SAB. SIRENA"
+    assert len(config.zones) == 50
+    assert sorted(config.scenarios) == [1, 2] and config.scenarios[2].name == "DISINSERITO"
+    assert config.outputs[51].name == "SIRENA" and config.outputs[53].name == "OUT 2 TERMOSTATO"
+    assert events == []  # the 5.x event log is not known yet
 
 
 async def test_configuration_of_a_real_1050(panel):
