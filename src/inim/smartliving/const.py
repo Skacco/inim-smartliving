@@ -92,6 +92,7 @@ TERMINAL_RECORD_TYPE_OFFSET: Final[int] = 11
 TERMINAL_TYPE_ZONE: Final[int] = 0
 TERMINAL_OUTPUT_TYPES: Final[tuple[int, ...]] = (1, 2)
 TERMINAL_TYPE_DOUBLE_ZONE: Final[int] = 3
+DOUBLE_ZONE_INDEX_FLAG: Final[int] = 0x100   # exclusion of a double terminal's second zone
 # Zone record: 9 bytes per logical terminal, bytes 0-1 = area mask.
 ZONE_RECORD_SIZE: Final[int] = 9
 
@@ -126,7 +127,7 @@ class Model:
     # double zones (e.g. MC200: contact + inertial on one terminal): the
     # terminal record's type byte is 3 and the second zone is terminal +
     # zones, with its own name, state, exclusion and memory bits (read on a
-    # 10100 firmware 6.07)
+    # 10100 firmware 6.07); excluded with the physical index + 0x100
     double_zones: bool = False
 
 

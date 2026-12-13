@@ -32,6 +32,7 @@ from .const import (
     NAME_LENGTH,
     TERMINAL_RECORD_SIZE,
     TERMINAL_TYPE_DOUBLE_ZONE,
+    DOUBLE_ZONE_INDEX_FLAG,
     ZONE_RECORD_SIZE,
     ZONES_ALARM_MEMORY_ADDRESS,
     ZONES_ALARM_MEMORY_LENGTH,
@@ -293,11 +294,10 @@ class Client:
         zone = self._configuration.zones.get(zone_id)
         if zone is None:
             raise ValueError(f"zone {zone_id} is not programmed")
-        if zone.double_of is not None:
-            # it shares the physical index with its first zone: the command
-            # for the second one is not known yet
-            raise ValueError(f"zone {zone_id} is the second zone of a double terminal: not supported yet")
-        await self._command(EXCLUDE_ADDRESS, exclude_payload(pin, zone.physical_index, excluded))
+        # the second zone of a double terminal: the same physical index with
+        # 0x100 added (as the Inim Home app sends it on a 10100)
+        index = zone.physical_index + (DOUBLE_ZONE_INDEX_FLAG if zone.double_of is not None else 0)
+        await self._command(EXCLUDE_ADDRESS, exclude_payload(pin, index, excluded))
 
     async def activate_scenario(self, pin: str, scenario: int) -> None:
         """Scenario 1-30."""
