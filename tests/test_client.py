@@ -283,7 +283,7 @@ def test_read_request_matches_known_frames():
     assert read_request(0, 0x002001, 26).hex() == "0000002001001a3b"
 
 
-@pytest.mark.parametrize("bank, length", [(5, 1), (0x10, 1), (0, 0), (0, 251)])
+@pytest.mark.parametrize("bank, length", [(0x10, 1), (0, 0), (0, 251)])
 def test_read_request_refuses_anything_else(bank, length):
     with pytest.raises(ValueError):
         read_request(bank, 0, length)

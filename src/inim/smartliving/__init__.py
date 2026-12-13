@@ -2,6 +2,7 @@
 from .client import Client, InvalidPinError, UnsupportedModelError
 from .commands import ArmMode
 from .const import MODELS, Model
+from .extras import Nexus, RadioStatus, Thermostat, Timer
 from .models import (
     AreaState,
     AreaStatus,
@@ -24,6 +25,10 @@ from .protocol import (
 
 __all__ = [
     "MODELS",
+    "Nexus",
+    "RadioStatus",
+    "Thermostat",
+    "Timer",
     "ArmMode",
     "InvalidPinError",
     "SmartLivingCommandError",

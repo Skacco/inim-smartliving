@@ -71,6 +71,8 @@ from .commands import (
     reset_memory_payload,
     scenario_payload,
 )
+from . import extras
+from .const import Model
 from .protocol import Protocol, SmartLivingCommandError, SmartLivingError
 
 
@@ -222,6 +224,102 @@ class Client:
     async def read_memory(self, bank: int, address: int, length: int) -> bytes:
         """Raw read, for troubleshooting (banks 0-4). Only reads."""
         return await self._protocol.read(bank, address, length)
+
+    # ------------------------------------------------------------------
+    # Timers, thermostats, radio devices, Nexus, supply (models with
+    # `extras`; see extras.py). Read only.
+    # ------------------------------------------------------------------
+    def _extras_model(self) -> Model | None:
+        model = self._model
+        return model if model is not None and model.extras else None
+
+    async def read_timers(self) -> dict[int, extras.Timer]:
+        """{timer: Timer}; {} on models without known addresses."""
+        model = self._extras_model()
+        if model is None:
+            return {}
+        names = await self._names(model.config_base + extras.TIMER_NAMES_OFFSET, extras.TIMERS)
+        active = extras.bits(await self._protocol.read(BANK_MAIN, extras.TIMERS_ACTIVE_ADDRESS, 3))
+        enabled = extras.bits(await self._config(extras.TIMERS_ENABLED_OFFSET, 3))
+        return {
+            t: extras.Timer(t, names.get(t, ""), t in active, t in enabled)
+            for t in range(1, extras.TIMERS + 1)
+        }
+
+    async def read_thermostats(self) -> dict[int, extras.Thermostat]:
+        """{keypad: Thermostat} for the keypads with a thermostat."""
+        model = self._extras_model()
+        if model is None:
+            return {}
+        keypads = [k for k in sorted(extras.bits(await self._config(extras.KEYPAD_MASK_OFFSET, 2)))
+                   if k <= extras.KEYPADS]
+        if not keypads:
+            return {}
+        names = await self._names(model.config_base + extras.KEYPAD_NAMES_OFFSET, max(keypads))
+        result: dict[int, extras.Thermostat] = {}
+        for keypad in keypads:
+            bank = keypad - 1
+            flag = await self._protocol.read(bank, extras.THERMOSTAT_FLAG_ADDRESS, 1)
+            if not flag or flag[0] == 0:
+                continue
+            temperature = extras.parse_temperature(
+                await self._protocol.read(bank, extras.THERMOSTAT_TEMP_ADDRESS, 2))
+            program = await self._protocol.read(
+                BANK_NAMES,
+                model.config_base + extras.THERMOSTAT_PROGRAM_OFFSET + bank * extras.THERMOSTAT_PROGRAM_SIZE,
+                3,
+            )
+            result[keypad] = extras.Thermostat(
+                keypad, names.get(keypad, f"Tastiera {keypad}"), temperature,
+                extras.setpoint(program[2]) if len(program) > 2 else None,
+                program[0] if program else 0,
+            )
+        return result
+
+    async def read_radio(self) -> dict[int, extras.RadioStatus]:
+        """{zone: RadioStatus} for the zones on radio receivers (expansions)."""
+        if self._extras_model() is None:
+            return {}
+        if self._configuration is None:
+            await self.read_configuration()
+        assert self._configuration is not None
+        by_physical: dict[int, int] = {
+            z.physical_index: z.zone_id for z in self._configuration.zones.values() if z.double_of is None
+        }
+        banks = sorted({
+            (p - extras.CENTRAL_TERMINALS) // extras.EXPANSION_TERMINALS
+            for p in by_physical if p >= extras.CENTRAL_TERMINALS
+        })
+        result: dict[int, extras.RadioStatus] = {}
+        for bank in banks:
+            if bank > 0x0F:
+                break
+            battery = await self._protocol.read(bank, extras.RADIO_BATTERY_ADDRESS, extras.EXPANSION_TERMINALS)
+            for slot in range(min(len(battery), extras.EXPANSION_TERMINALS)):
+                zone = by_physical.get(extras.CENTRAL_TERMINALS + bank * extras.EXPANSION_TERMINALS + slot)
+                if zone is None or not 1 <= battery[slot] <= 100:
+                    continue
+                field = await self._protocol.read(bank, extras.RADIO_FIELD_ADDRESS + slot, 1)
+                status = extras.parse_radio(field[0], battery[slot]) if field else None
+                if status is not None:
+                    result[zone] = status
+        return result
+
+    async def read_nexus(self) -> extras.Nexus | None:
+        """The Nexus (GSM) module, or None."""
+        if self._extras_model() is None:
+            return None
+        try:
+            raw = await self._protocol.read(BANK_MAIN, extras.NEXUS_ADDRESS, extras.NEXUS_LENGTH)
+        except SmartLivingError:
+            return None
+        return extras.parse_nexus(raw)
+
+    async def read_battery_voltage(self) -> float | None:
+        if self._extras_model() is None:
+            return None
+        return extras.parse_battery_voltage(
+            await self._protocol.read(BANK_MAIN, extras.POWER_ADDRESS, extras.POWER_LENGTH))
 
     async def read_status(self) -> Status:
         """Live state of areas and of the configured zones."""

@@ -129,6 +129,9 @@ class Model:
     # zones, with its own name, state, exclusion and memory bits (read on a
     # 10100 firmware 6.07); excluded with the physical index + 0x100
     double_zones: bool = False
+    # timers, thermostats, radio devices, Nexus and supply voltage, as
+    # SmartLeague reads them (read on a 10100 firmware 6.07; see extras.py)
+    extras: bool = False
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.
@@ -151,7 +154,7 @@ MODELS: Final[dict[str, Model]] = {
         area_names=0xFF0000, zone_names=0xFF00F0, scenario_names=0xFF2350,
         terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
-        verified=False, config_base=0xFF0000, double_zones=True,
+        verified=False, config_base=0xFF0000, double_zones=True, extras=True,
     ),
     "515": Model(
         name="SmartLiving 515", areas=10, zones=20, scenarios=30, physical_terminals=70,

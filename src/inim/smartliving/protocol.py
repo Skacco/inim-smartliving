@@ -60,7 +60,9 @@ def checksum(data: bytes) -> int:
 
 def read_request(bank: int, address: int, length: int) -> bytes:
     """Build a read request. Raises ValueError outside the safe range."""
-    if not 0x00 <= bank <= 0x04:
+    # banks 0-1: configuration and names; for device pages the bank is the
+    # device's index (keypads, expansions, as SmartLeague reads them)
+    if not 0x00 <= bank <= 0x0F:
         raise ValueError(f"unknown bank {bank:#04x}")
     if not 0 <= address <= 0xFFFFFF:
         raise ValueError(f"address {address:#x} out of range")
