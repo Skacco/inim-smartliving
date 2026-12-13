@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 from .const import (
     ARM_ADDRESS,
@@ -138,6 +139,7 @@ class Client:
         model = self._model
         if model is None:
             raise UnsupportedModelError(f"unsupported panel {info.raw!r}")
+        model = self._model = await self._adapt_layout(model)
 
         try:
             self._configuration = await self._read_tables(info, model)
@@ -155,6 +157,30 @@ class Client:
                 info=info, area_names={}, scenario_names={}, zones={}, outputs={}, partial=True,
             )
         return self._configuration
+
+    async def _adapt_layout(self, model: Model) -> Model:
+        """The model's addresses as this panel's firmware lays them out.
+
+        The name pointers at 0x4014 start at 0 on the firmware the models were
+        read on (1050 6.08, 10100 6.07). On a 1050 firmware 5.11 every pointer
+        is 0x8100 further on, with the same gaps: there the names start at
+        0x8100 and the memory at 0x000000 instead of 0x010000.
+        """
+        pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
+        shift = parse_name_pointer(pointers, 0)
+        if not shift:
+            return model
+        old = model.config_base
+        self._protocol._log.debug("name tables at %#x: memory base 0x000000", shift)
+        return replace(
+            model,
+            config_base=0,
+            area_names=shift + model.area_names - old,
+            zone_names=shift + model.zone_names - old,
+            scenario_names=shift + model.scenario_names - old,
+            events=False,  # event log address not known on this layout
+            extras=False,
+        )
 
     async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
         area_names = await self._names(model.area_names, model.areas)

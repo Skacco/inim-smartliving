@@ -120,6 +120,38 @@ async def panel():
     await server.wait_closed()
 
 
+async def test_firmware_5_layout_from_the_name_pointers():
+    """1050 firmware 5.11: the name pointers are 0x8100 further on and the
+    memory starts at 0x000000 (names at 0x8100, configuration at 0x00xxxx)."""
+    fake = FakePanel(firmware=b"5.11 01050  ")
+    shift, old = 0x8100, MODEL.config_base
+    moved: dict[tuple[int, int], bytes] = {}
+    for (bank, address), block in fake.memory.items():
+        if address >= old and (bank == 1 or address - old >= 0x5000):
+            address = address - old + (shift if bank == 1 else 0)
+        moved[(bank, address)] = block
+    pointers = bytes.fromhex("0000a000e006000a400be00b200d6013501430160017")
+    moved[(0, 0x004014)] = b"".join(
+        (int.from_bytes(pointers[i:i + 2], "little") + shift).to_bytes(2, "little") for i in range(0, 22, 2)
+    )
+    fake.memory = moved
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    try:
+        client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
+        config = await client.read_configuration()
+        await client.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert config.area_names[1] == "Casa"
+    assert config.scenario_names[2] == "Notte"
+    assert config.zones[1].name == "Zona prova 01"
+    assert config.zones[16].areas == frozenset({3})
+    assert config.scenarios[2].modes == {1: 2, 2: 1, 3: 3, 4: 3}
+    assert config.outputs[51].name == "Sirena int"
+
+
 async def test_configuration_of_a_real_1050(panel):
     client = Client("127.0.0.1", panel.port)
     config = await client.read_configuration()
