@@ -40,6 +40,9 @@ class Zone:
     name: str
     physical_index: int             # position in the terminal table
     areas: frozenset[int] = field(default_factory=frozenset)  # 1-based
+    # the second zone of a double terminal (e.g. the inertial of an MC200):
+    # the zone it shares the terminal with
+    double_of: int | None = None
 
 
 @dataclass(frozen=True)

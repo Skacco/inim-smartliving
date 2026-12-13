@@ -31,6 +31,7 @@ from .const import (
     OUTPUT_NAMES_POINTER,
     NAME_LENGTH,
     TERMINAL_RECORD_SIZE,
+    TERMINAL_TYPE_DOUBLE_ZONE,
     ZONE_RECORD_SIZE,
     ZONES_ALARM_MEMORY_ADDRESS,
     ZONES_ALARM_MEMORY_LENGTH,
@@ -154,7 +155,8 @@ class Client:
 
     async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
         area_names = await self._names(model.area_names, model.areas)
-        zone_names = await self._names(model.zone_names, model.zones)
+        # with double zones the name table holds the second zones too (+zones)
+        zone_names = await self._names(model.zone_names, model.zones * (2 if model.double_zones else 1))
         scenario_names = await self._names(model.scenario_names, model.scenarios)
         scenarios = parse_scenarios(
             await self._config(model.scenario_records, model.scenarios * model.scenario_record_size),
@@ -187,7 +189,13 @@ class Client:
                 if physical_index >= FIXED_OUTPUTS:
                     outputs[terminal] = Output(terminal, name, physical_index, state_bit=terminal - 1)
             else:
-                zones[terminal] = Zone(terminal, name, physical_index, zone_areas.get(terminal, frozenset()))
+                areas = zone_areas.get(terminal, frozenset())
+                zones[terminal] = Zone(terminal, name, physical_index, areas)
+                if model.double_zones and types.get(terminal) == TERMINAL_TYPE_DOUBLE_ZONE:
+                    second = terminal + model.zones
+                    zones[second] = Zone(
+                        second, zone_names.get(second, ""), physical_index, areas, double_of=terminal,
+                    )
 
         pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
         output_names_offset = parse_name_pointer(pointers, OUTPUT_NAMES_POINTER - NAME_POINTERS_ADDRESS)
@@ -222,7 +230,10 @@ class Client:
         model = self._model
         # Same lengths on every model (they cover 100 zones).
         areas_raw = await self._protocol.read(BANK_MAIN, AREAS_STATUS_ADDRESS, area_status_length(model.areas))
-        states = await self._protocol.read(BANK_MAIN, ZONES_STATUS_ADDRESS, ZONES_STATUS_LENGTH)
+        # two bits per zone; with double zones the block goes on for the
+        # second zones (SmartLeague reads 51 bytes on a 10100)
+        states_length = 2 * 2 * model.zones // 8 + 1 if model.double_zones else ZONES_STATUS_LENGTH
+        states = await self._protocol.read(BANK_MAIN, ZONES_STATUS_ADDRESS, states_length)
         enabled = await self._protocol.read(BANK_MAIN, ZONES_ENABLED_ADDRESS, ZONES_ENABLED_LENGTH)
         _, output_length = output_state_layout(model.zones, FIXED_OUTPUTS)
         memory = await self._protocol.read(
@@ -282,6 +293,10 @@ class Client:
         zone = self._configuration.zones.get(zone_id)
         if zone is None:
             raise ValueError(f"zone {zone_id} is not programmed")
+        if zone.double_of is not None:
+            # it shares the physical index with its first zone: the command
+            # for the second one is not known yet
+            raise ValueError(f"zone {zone_id} is the second zone of a double terminal: not supported yet")
         await self._command(EXCLUDE_ADDRESS, exclude_payload(pin, zone.physical_index, excluded))
 
     async def activate_scenario(self, pin: str, scenario: int) -> None:

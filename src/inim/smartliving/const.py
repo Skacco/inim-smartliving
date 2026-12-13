@@ -91,6 +91,7 @@ TERMINAL_RECORD_SIZE: Final[int] = 12
 TERMINAL_RECORD_TYPE_OFFSET: Final[int] = 11
 TERMINAL_TYPE_ZONE: Final[int] = 0
 TERMINAL_OUTPUT_TYPES: Final[tuple[int, ...]] = (1, 2)
+TERMINAL_TYPE_DOUBLE_ZONE: Final[int] = 3
 # Zone record: 9 bytes per logical terminal, bytes 0-1 = area mask.
 ZONE_RECORD_SIZE: Final[int] = 9
 
@@ -122,6 +123,11 @@ class Model:
     # name tables pointed to from 0x4014): 0x010000 on the 1050, 0xFF0000
     # on the 10100
     config_base: int = 0x010000
+    # double zones (e.g. MC200: contact + inertial on one terminal): the
+    # terminal record's type byte is 3 and the second zone is terminal +
+    # zones, with its own name, state, exclusion and memory bits (read on a
+    # 10100 firmware 6.07)
+    double_zones: bool = False
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.
@@ -144,7 +150,7 @@ MODELS: Final[dict[str, Model]] = {
         area_names=0xFF0000, zone_names=0xFF00F0, scenario_names=0xFF2350,
         terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
-        verified=False, config_base=0xFF0000,
+        verified=False, config_base=0xFF0000, double_zones=True,
     ),
     "515": Model(
         name="SmartLiving 515", areas=10, zones=20, scenarios=30, physical_terminals=70,
