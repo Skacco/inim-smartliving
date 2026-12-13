@@ -101,8 +101,9 @@ class Client:
         timeout: float = DEFAULT_TIMEOUT,
         logger: logging.Logger | None = None,
         username: str | None = None,
+        encrypted: bool = False,
     ) -> None:
-        self._protocol = Protocol(host, port, password, timeout, logger, username=username)
+        self._protocol = Protocol(host, port, password, timeout, logger, username=username, encrypted=encrypted)
         self._model: Model | None = None
         self._configuration: Configuration | None = None
 

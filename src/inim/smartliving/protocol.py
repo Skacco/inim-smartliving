@@ -98,6 +98,7 @@ class Protocol:
         timeout: float = DEFAULT_TIMEOUT,
         logger: logging.Logger | None = None,
         username: str | None = None,
+        encrypted: bool = False,
     ) -> None:
         # whoever uses the library can pass its own logger (e.g. the Home
         # Assistant integration's), so its debug logging shows this one too
@@ -106,10 +107,12 @@ class Protocol:
         self._port = port
         self._password = password or None
         self._timeout = timeout
-        # With a username this is a SmartLAN/G board: the same protocol, but
-        # every message wrapped in AES-128-CBC and no plain password handshake.
+        # With a username (SmartLAN/G) or `encrypted` (SmartLAN/SI with
+        # "Criptazione dati", no username: the key is MD5 of the password alone)
+        # it is the same protocol, but every message wrapped in AES-128-CBC and
+        # no plain password handshake.
         self._key = (
-            crypto.session_key(username, password or "") if username else None
+            crypto.session_key(username or "", password or "") if (username or encrypted) else None
         )
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -133,7 +136,7 @@ class Protocol:
             ) from err
         if self._key is not None:
             # SmartLAN/G: no plain handshake, messages are encrypted instead.
-            self._log.debug("connected (SmartLAN/G, encrypted)")
+            self._log.debug("connected (encrypted)")
             return
         self._log.debug("connected%s", " (sending the TCP password)" if self._password else "")
         if self._password:

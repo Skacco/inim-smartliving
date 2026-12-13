@@ -255,6 +255,22 @@ async def test_smartlan_g_reads_over_aes():
         await server.wait_closed()
 
 
+async def test_smartlan_si_encrypted_key_is_the_password_alone():
+    """SmartLAN/SI with "Criptazione dati": no username, key = MD5(password)."""
+    fake = FakeGPanel(username="", password="pass")
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        client = Client("127.0.0.1", port, password="pass", encrypted=True)
+        info = await client.read_panel_info()
+        await client.close()
+        assert info.model == "1050"
+        assert fake.requests
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 async def test_password_is_sent_first():
     fake = FakePanel(password="segreto")
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
