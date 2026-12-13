@@ -139,11 +139,14 @@ async def test_firmware_5_layout_from_the_name_pointers():
     try:
         client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
         config = await client.read_configuration()
+        events = await client.read_events(10)
         await client.close()
     finally:
         server.close()
         await server.wait_closed()
 
+    # the event log moved with the names: 0x019204 -> 0x011304
+    assert len(events) == 3
     assert config.area_names[1] == "Casa"
     assert config.scenario_names[2] == "Notte"
     assert config.zones[1].name == "Zona prova 01"

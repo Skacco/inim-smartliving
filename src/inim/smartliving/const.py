@@ -132,6 +132,9 @@ class Model:
     # timers, thermostats, radio devices, Nexus and supply voltage, as
     # SmartLeague reads them (read on a 10100 firmware 6.07; see extras.py)
     extras: bool = False
+    # name tables moved by this much (1050 firmware 5.11: 0x8100, with the
+    # memory base at 0x000000); the event log moves with them
+    names_shift: int = 0
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.

@@ -122,7 +122,8 @@ class Client:
         info = parse_panel_info(raw)
         serial = parse_serial(await self._protocol.read(BANK_MAIN, SERIAL_ADDRESS, SERIAL_LENGTH))
         info = PanelInfo(firmware=info.firmware, model=info.model, raw=info.raw, serial=serial)
-        self._model = model_from_firmware(info.raw)
+        model = model_from_firmware(info.raw)
+        self._model = await self._adapt_layout(model) if model is not None else None
         return info
 
     async def _names(self, address: int, count: int) -> dict[int, str]:
@@ -139,7 +140,6 @@ class Client:
         model = self._model
         if model is None:
             raise UnsupportedModelError(f"unsupported panel {info.raw!r}")
-        model = self._model = await self._adapt_layout(model)
 
         try:
             self._configuration = await self._read_tables(info, model)
@@ -178,8 +178,7 @@ class Client:
             area_names=shift + model.area_names - old,
             zone_names=shift + model.zone_names - old,
             scenario_names=shift + model.scenario_names - old,
-            events=False,  # event log address not known on this layout
-            extras=False,
+            names_shift=shift,
         )
 
     async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
@@ -391,7 +390,7 @@ class Client:
             address = event_address(pointer, back, EVENT_BASE, EVENT_LENGTH)
             if address is None:
                 break
-            data = await self._protocol.read(BANK_NAMES, model.config_base + address, EVENT_LENGTH)
+            data = await self._protocol.read(BANK_NAMES, model.config_base + model.names_shift + address, EVENT_LENGTH)
             if not any(data):
                 break
             events.append(parse_event(data, address, model.areas))
