@@ -132,9 +132,10 @@ class Model:
     # timers, thermostats, radio devices, Nexus and supply voltage, as
     # SmartLeague reads them (read on a 10100 firmware 6.07; see extras.py)
     extras: bool = False
-    # firmware 5.x (name pointers not starting at 0): the names are read from
-    # the 42-byte records of zones, areas and scenarios (see RECORD_LAYOUTS_5X)
-    name_records: "RecordLayout | None" = None
+    # firmware 5.x (name pointers not starting at 0, see NAMES_BASE_5X): base
+    # the name pointers count from; the terminal table and the event log of
+    # that layout are not known yet (no exclusion, no zone areas, no log)
+    names_base_5x: int | None = None
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.
@@ -144,25 +145,11 @@ class Model:
 # 515/505: names like the 1050, terminal table and records from the installer
 # memory map; not read on a real panel yet.
 # zone_records (area of each zone) is known only for the 1050 and the 10100.
-@dataclass(frozen=True)
-class RecordLayout:
-    """Firmware 5.x: where the 42-byte records (16-byte name first) of zones,
-    areas and scenarios start in the names bank, and the base the name
-    pointers at 0x4014 count from. Read on a SmartLiving 1050 firmware 5.11
-    with memory reads: scenarios "TOTALE, DISINSERITO..." from 0x17070, zone 1
-    "PORTA INGRESSO" at 0x17B92, areas "A1-PERIM CAMERE..." from 0x196B4, and
-    the relay/OC1/OC2 names at 0xFD18 + the output pointer (0x19518)."""
-
-    zones: int
-    areas: int
-    scenarios: int
-    pointer_base: int
-
-
-NAME_RECORD_SIZE: Final[int] = 42
-RECORD_LAYOUTS_5X: Final[dict[str, RecordLayout]] = {
-    "1050": RecordLayout(zones=0x17B92, areas=0x196B4, scenarios=0x17070, pointer_base=0xFD18),
-}
+# Firmware 5.x (1050 5.11): the name pointers at 0x4014 start at 0x8100
+# instead of 0, and the name tables sit at 0xFF0000 + pointer, with the same
+# layout (areas, zones, ... scenarios, outputs) as on 6.08: read with memory
+# reads, areas from 0xFF8100, zones from 0xFF81A0, relay/OC1/OC2 at 0xFF9800.
+NAMES_BASE_5X: Final[int] = 0xFF0000
 
 MODELS: Final[dict[str, Model]] = {
     "1050": Model(

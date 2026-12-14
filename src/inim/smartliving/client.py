@@ -8,8 +8,7 @@ from dataclasses import replace
 from .const import (
     MODELS,
     NAME_LENGTH,
-    NAME_RECORD_SIZE,
-    RECORD_LAYOUTS_5X,
+    NAMES_BASE_5X,
     ARM_ADDRESS,
     AREAS_STATUS_ADDRESS,
     COMMAND_RESULT_BAD_PIN,
@@ -54,7 +53,6 @@ from .models import Configuration, Event, Output, PanelInfo, Scenario, Status, Z
 # a zone whose position in the terminal table is not known (firmware 5.x)
 NO_PHYSICAL_INDEX = -1
 from .parsing import (
-    decode_text,
     is_output_type,
     active_scenarios,
     area_status_length,
@@ -172,45 +170,37 @@ class Client:
         """The model as this panel's firmware lays its memory out.
 
         The name pointers at 0x4014 start at 0 on the firmware the models were
-        read on (1050 6.08, 10100 6.07). On a 1050 firmware 5.11 they are
-        0x8100 further on, and the names sit in 42-byte records instead
-        (RECORD_LAYOUTS_5X). The terminal table and the event log of that
-        layout are not known yet: no zone exclusion, no zone areas, no log.
+        read on (1050 6.08, 10100 6.07). On a 1050 firmware 5.11 they start at
+        0x8100 and the names sit at 0xFF0000 + pointer (NAMES_BASE_5X).
         """
         pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
-        if not parse_name_pointer(pointers, 0):
+        first = parse_name_pointer(pointers, 0)
+        if not first:
             return model
-        key = next((k for k, m in MODELS.items() if m is model), None)
-        layout = RECORD_LAYOUTS_5X.get(key or "")
-        self._protocol._log.debug("firmware 5.x layout (%s)", "name records" if layout else "unknown")
-        return replace(model, name_records=layout, events=False, extras=False, double_zones=False)
-
-    async def _record_names(self, address: int, count: int) -> dict[int, str]:
-        """Names from 42-byte records (16-byte name first), 1-based."""
-        raw = await self._protocol.read(BANK_NAMES, address, count * NAME_RECORD_SIZE)
-        return {
-            i + 1: decode_text(raw[i * NAME_RECORD_SIZE:i * NAME_RECORD_SIZE + NAME_LENGTH])
-            for i in range(count)
-        }
+        self._protocol._log.debug("firmware 5.x layout: names at %#x", NAMES_BASE_5X + first)
+        return replace(model, names_base_5x=NAMES_BASE_5X, events=False, extras=False, double_zones=False)
 
     async def _read_tables_5x(self, info: PanelInfo, model: Model) -> Configuration:
-        """Firmware 5.x: names from the records; every zone of the model is
-        listed (the terminal table is not known yet), without exclusion."""
-        layout = model.name_records
-        assert layout is not None
-        area_names = await self._record_names(layout.areas, model.areas)
-        zone_names = await self._record_names(layout.zones, model.zones)
-        scenario_names = await self._record_names(layout.scenarios, model.scenarios)
-        # scenarios still named "SCENARIO 0nn" were never programmed
+        """Firmware 5.x: the 6.08 name tables at 0xFF0000 + pointer. Every
+        zone with a name is listed (the terminal table is not known yet),
+        without exclusion; scenarios still named "SCENARIO 0nn" are left out."""
+        base = model.names_base_5x
+        assert base is not None
+        pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
+        first = parse_name_pointer(pointers, 0)
+        # offsets of the tables from the area names, as on 6.08
+        start = base + first
+        area_names = await self._names(start, model.areas)
+        zone_names = await self._names(start + model.zone_names - model.area_names, model.zones)
+        scenario_names = await self._names(start + model.scenario_names - model.area_names, model.scenarios)
         scenarios = {
             sid: Scenario(sid, name, {})
             for sid, name in scenario_names.items()
             if name and not re.fullmatch(r"SCENARIO\s+\d+", name.strip(), re.IGNORECASE)
         }
-        zones = {z: Zone(z, zone_names.get(z, ""), NO_PHYSICAL_INDEX) for z in range(1, model.zones + 1)}
-        pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
+        zones = {z: Zone(z, name, NO_PHYSICAL_INDEX) for z, name in zone_names.items() if name}
         output_pointer = parse_name_pointer(pointers, OUTPUT_NAMES_POINTER - NAME_POINTERS_ADDRESS)
-        fixed_names = await self._names(layout.pointer_base + output_pointer, FIXED_OUTPUTS)
+        fixed_names = await self._names(base + output_pointer, FIXED_OUTPUTS)
         outputs = {}
         for j, default in enumerate(("Relè", "OC1", "OC2")):
             output_id = model.zones + 1 + j
@@ -223,7 +213,7 @@ class Client:
         )
 
     async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
-        if model.name_records is not None:
+        if model.names_base_5x is not None:
             return await self._read_tables_5x(info, model)
         area_names = await self._names(model.area_names, model.areas)
         # with double zones the name table holds the second zones too (+zones)
@@ -424,7 +414,7 @@ class Client:
         if self._model is None:
             await self.read_panel_info()
         model = self._model
-        if model is None or model.name_records is not None:  # firmware 5.x log: not known yet
+        if model is None or model.names_base_5x is not None:  # firmware 5.x log: not known yet
             return []
         raw = await self._protocol.read(BANK_MAIN, EVENT_POINTER_ADDRESS, EVENT_POINTER_LENGTH)
         pointer = raw[0] | (raw[1] << 8)

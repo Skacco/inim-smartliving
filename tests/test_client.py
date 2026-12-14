@@ -121,23 +121,18 @@ async def panel():
     await server.wait_closed()
 
 
-def _records(names: list[str]) -> bytes:
-    """42-byte records with the 16-byte name first (firmware 5.x)."""
-    return b"".join(n.encode("ascii").ljust(16, b" ") + bytes(26) for n in names)
-
-
-async def test_firmware_5_names_from_the_records():
-    """1050 firmware 5.11: name pointers 0x8100 further on, names in records."""
+async def test_firmware_5_names_at_0xff0000():
+    """1050 firmware 5.11: name pointers from 0x8100, names at 0xFF0000 + pointer."""
     fake = FakePanel(firmware=b"5.11 01050  ")
     pointers = bytes.fromhex("0000a000e006000a400be00b200d6013501430160017")
     fake.memory = {k: v for k, v in fake.memory.items() if k[0] == 0 and k[1] < 0x010000}
     fake.memory[(0, 0x004014)] = b"".join(
         (int.from_bytes(pointers[i:i + 2], "little") + 0x8100).to_bytes(2, "little") for i in range(0, 22, 2)
     )
-    fake.memory[(1, 0x17070)] = _records(["TOTALE", "DISINSERITO"] + [f"SCENARIO   {n:03d}" for n in range(3, 31)])
-    fake.memory[(1, 0x17B92)] = _records(["PORTA INGRESSO", "", "SAB. SIRENA"] + [""] * 47)
-    fake.memory[(1, 0x196B4)] = _records(["A1-PERIM CAMERE", "A2-VOL.APPART."] + [f"Area {n}" for n in range(3, 11)])
-    fake.memory[(1, 0x19518)] = _names(["SIRENA", "USCITA     001", "OUT 2 TERMOSTATO"])
+    fake.memory[(1, 0xFF8100)] = _names(["A1-PERIM CAMERE", "A2-VOL.APPART."] + [f"Area {n}" for n in range(3, 11)])
+    fake.memory[(1, 0xFF81A0)] = _names(["SABOT.SIR.ESTERN", "PORTA INGRESSO", "", "FIN.LETTO.LORE"] + [""] * 46)
+    fake.memory[(1, 0xFF9550)] = _names(["TOTALE", "DISINSERITO"] + [f"SCENARIO   {n:03d}" for n in range(3, 31)])
+    fake.memory[(1, 0xFF9800)] = _names(["SIRENA", "USCITA     001", "OUT 2 TERMOSTATO"])
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:
         client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
@@ -151,9 +146,9 @@ async def test_firmware_5_names_from_the_records():
         await server.wait_closed()
 
     assert config.area_names[1] == "A1-PERIM CAMERE"
-    assert config.zones[1].name == "PORTA INGRESSO"
-    assert config.zones[2].name == "" and config.zones[3].name == "SAB. SIRENA"
-    assert len(config.zones) == 50
+    assert {z: zone.name for z, zone in config.zones.items()} == {
+        1: "SABOT.SIR.ESTERN", 2: "PORTA INGRESSO", 4: "FIN.LETTO.LORE",
+    }
     assert sorted(config.scenarios) == [1, 2] and config.scenarios[2].name == "DISINSERITO"
     assert config.outputs[51].name == "SIRENA" and config.outputs[53].name == "OUT 2 TERMOSTATO"
     assert events == []  # the 5.x event log is not known yet
