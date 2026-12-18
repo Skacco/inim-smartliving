@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Final
 
 from . import crypto
 from .const import (
@@ -80,6 +81,23 @@ def write_request(address: int, payload: bytes) -> bytes:
     if len(payload) != expected:
         raise ValueError(f"command {address:#x} takes {expected} bytes, got {len(payload)}")
     header = bytes([WRITE, 0x00]) + address.to_bytes(3, "big") + bytes([0x00, len(payload)])
+    return header + bytes([checksum(header)]) + payload
+
+
+# Configuration memory is written at its read address with the top byte 0xFD
+# instead of 0xFF (10100 6.07, Inim Home app changing a thermostat setpoint:
+# read 01:FF8649, write 01:FD864B). Only the addresses listed here can be
+# written, one byte each: a wrong write changes the panel's programming.
+MEMORY_WRITE_OFFSET: Final[int] = 0x020000
+
+
+def memory_write_request(bank: int, address: int, payload: bytes) -> bytes:
+    """Write header + payload for configuration memory (`address` as read)."""
+    if address >> 16 != 0xFF:
+        raise ValueError(f"{address:#x} is not in the configuration memory")
+    if not 1 <= len(payload) <= 1:
+        raise ValueError("one byte at a time")
+    header = bytes([WRITE, bank]) + (address - MEMORY_WRITE_OFFSET).to_bytes(3, "big") + bytes([0x00, len(payload)])
     return header + bytes([checksum(header)]) + payload
 
 
@@ -203,6 +221,19 @@ class Protocol:
                     payload = await self._exchange(read_request(bank, part_address, size), size)
                 data += payload
         return bytes(data)
+
+    async def write_memory(self, bank: int, address: int, payload: bytes) -> None:
+        """Write configuration memory at `address` (as it is read).
+
+        The panel answers the checksum of the payload (the byte itself, for
+        one byte). Never retried.
+        """
+        request = memory_write_request(bank, address, payload)
+        async with self._lock:
+            ack = await self._exchange(request, 1)
+        if ack[0] != checksum(payload):
+            raise SmartLivingCommandError(
+                f"write {bank:02x}:{address:06x}: ack {ack[0]:#04x}, expected {checksum(payload):#04x}")
 
     async def command(self, address: int, payload: bytes) -> int:
         """Send a command and return the result byte read at 0x2004.

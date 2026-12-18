@@ -334,6 +334,23 @@ class Client:
             )
         return result
 
+    async def set_thermostat_setpoint(self, keypad: int, temperature: float) -> None:
+        """Set the manual setpoint of a keypad's thermostat (keypad 1-based).
+
+        As the Inim Home app does it: one byte at offset 2 of the keypad's
+        program block. Verified on a 10100 6.07; refused on firmware 5.x,
+        where the write address is not known.
+        """
+        model = self._extras_model()
+        if model is None or model.names_base_5x is not None or model.config_base != 0xFF0000:
+            raise SmartLivingCommandError("thermostat setpoint not supported on this firmware yet")
+        if not 1 <= keypad <= extras.KEYPADS:
+            raise ValueError(f"keypad {keypad} out of range")
+        bank = keypad - 1
+        address = (model.config_base + extras.THERMOSTAT_PROGRAM_OFFSET
+                   + bank * extras.THERMOSTAT_PROGRAM_SIZE + extras.THERMOSTAT_SETPOINT_INDEX)
+        await self._protocol.write_memory(BANK_NAMES, address, bytes([extras.setpoint_byte(temperature)]))
+
     async def read_radio(self) -> dict[int, extras.RadioStatus]:
         """{zone: RadioStatus} for the zones on radio receivers (expansions)."""
         if self._extras_model() is None:

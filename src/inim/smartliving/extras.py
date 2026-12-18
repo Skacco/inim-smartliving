@@ -24,6 +24,7 @@ THERMOSTAT_FLAG_ADDRESS = 0x020459  # non-zero on keypads with a thermostat
 THERMOSTAT_TEMP_ADDRESS = 0x02075A  # 2 bytes LE, tenths of °C
 THERMOSTAT_PROGRAM_OFFSET = 0x8400  # bank 1, 195 bytes per keypad
 THERMOSTAT_PROGRAM_SIZE = 195
+THERMOSTAT_SETPOINT_INDEX = 2  # manual setpoint byte in the program block
 
 # per expansion (bank = expansion - 1), 5 terminals each
 RADIO_FIELD_ADDRESS = 0x03040D      # 1 byte per terminal: 0x20 + field (0-7)
@@ -82,6 +83,16 @@ def bits(raw: bytes) -> set[int]:
 def setpoint(value: int) -> float | None:
     """Thermostat setpoint byte: 10 + value / 10 °C (0x43 = 16.7)."""
     return None if value in (0, 0xFF) else round(10 + value / 10, 1)
+
+
+SETPOINT_MIN, SETPOINT_MAX = 10.1, 35.0  # (byte 0 reads as "not set")
+
+
+def setpoint_byte(temperature: float) -> int:
+    """The byte for a setpoint (inverse of `setpoint`), 0.1 °C steps."""
+    if not SETPOINT_MIN <= temperature <= SETPOINT_MAX:
+        raise ValueError(f"setpoint {temperature} outside {SETPOINT_MIN}-{SETPOINT_MAX} °C")
+    return round((temperature - 10) * 10)
 
 
 def parse_temperature(raw: bytes) -> float | None:
