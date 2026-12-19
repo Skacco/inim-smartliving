@@ -21,6 +21,7 @@ from inim.smartliving import crypto
 from inim.smartliving.protocol import checksum, read_request, write_request
 
 from . import panel_1050 as data
+from . import panel_1050_511 as data511
 
 MODEL = MODELS["1050"]
 
@@ -133,6 +134,8 @@ async def test_firmware_5_names_at_0xff0000():
     fake.memory[(1, 0xFF81A0)] = _names(["SABOT.SIR.ESTERN", "PORTA INGRESSO", "", "FIN.LETTO.LORE"] + [""] * 46)
     fake.memory[(1, 0xFF9550)] = _names(["TOTALE", "DISINSERITO"] + [f"SCENARIO   {n:03d}" for n in range(3, 31)])
     fake.memory[(1, 0xFF9800)] = _names(["SIRENA", "USCITA     001", "OUT 2 TERMOSTATO"])
+    for name in ("TERMINAL_TABLE", "TERMINAL_RECORDS", "ZONE_RECORDS", "SCENARIO_RECORDS"):
+        fake.memory[(0, 0xFF0000 + getattr(data511, name + "_OFFSET"))] = getattr(data511, name)
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:
         client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
@@ -146,10 +149,14 @@ async def test_firmware_5_names_at_0xff0000():
         await server.wait_closed()
 
     assert config.area_names[1] == "A1-PERIM CAMERE"
-    assert {z: zone.name for z, zone in config.zones.items()} == {
-        1: "SABOT.SIR.ESTERN", 2: "PORTA INGRESSO", 4: "FIN.LETTO.LORE",
-    }
-    assert sorted(config.scenarios) == [1, 2] and config.scenarios[2].name == "DISINSERITO"
+    # the zones with a terminal (zone 13 has a name left over, no terminal)
+    assert sorted(config.zones) == list(range(1, 13))
+    assert config.zones[1].name == "SABOT.SIR.ESTERN" and config.zones[2].name == "PORTA INGRESSO"
+    assert [config.zones[z].physical_index for z in range(1, 13)] == [0] + list(range(10, 21))
+    assert {z: sorted(config.zones[z].areas) for z in (1, 4, 11, 12)} == {1: [4], 4: [1], 11: [3], 12: [2]}
+    assert sorted(config.scenarios) == [1, 2, 3, 4, 5, 6]
+    assert config.scenarios[2].name == "DISINSERITO"
+    assert config.scenarios[6].modes == {1: 4, 2: 4, 3: 1, 4: 4}
     assert config.outputs[51].name == "SIRENA" and config.outputs[53].name == "OUT 2 TERMOSTATO"
     assert events == []  # the 5.x event log is not known yet
 

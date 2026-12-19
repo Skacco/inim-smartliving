@@ -136,6 +136,9 @@ class Model:
     # the name pointers count from; the terminal table and the event log of
     # that layout are not known yet (no exclusion, no zone areas, no log)
     names_base_5x: int | None = None
+    # firmware 5.x with its configuration tables known (TABLES_5X): read as
+    # on 6.x, with the addresses below
+    tables_5x: bool = False
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.
@@ -150,6 +153,15 @@ class Model:
 # layout (areas, zones, ... scenarios, outputs) as on 6.08: read with memory
 # reads, areas from 0xFF8100, zones from 0xFF81A0, relay/OC1/OC2 at 0xFF9800.
 NAMES_BASE_5X: Final[int] = 0xFF0000
+# The configuration tables of firmware 5.x, per model, relative to
+# NAMES_BASE_5X (read on a 1050 firmware 5.11 and confirmed on the panel:
+# zones and their terminals, areas, scenarios). Other models: not known.
+TABLES_5X: Final[dict[str, dict[str, int]]] = {
+    "SmartLiving 1050": dict(
+        terminal_table=0x69B3, terminal_records=0x489E, zone_records=0x451A,
+        scenario_records=0x648E,
+    ),
+}
 
 MODELS: Final[dict[str, Model]] = {
     "1050": Model(

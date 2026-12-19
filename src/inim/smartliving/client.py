@@ -9,6 +9,7 @@ from .const import (
     MODELS,
     NAME_LENGTH,
     NAMES_BASE_5X,
+    TABLES_5X,
     ARM_ADDRESS,
     AREAS_STATUS_ADDRESS,
     COMMAND_RESULT_BAD_PIN,
@@ -178,7 +179,17 @@ class Client:
         if not first:
             return model
         self._protocol._log.debug("firmware 5.x layout: names at %#x", NAMES_BASE_5X + first)
-        return replace(model, names_base_5x=NAMES_BASE_5X, events=False, extras=False, double_zones=False)
+        model = replace(model, names_base_5x=NAMES_BASE_5X, events=False, extras=False, double_zones=False)
+        tables = TABLES_5X.get(model.name)
+        if tables is None:
+            return model
+        # the name tables keep the 6.08 layout from the first pointer on
+        start = NAMES_BASE_5X + first
+        return replace(
+            model, tables_5x=True, config_base=NAMES_BASE_5X,
+            area_names=start, zone_names=start + model.zone_names - model.area_names,
+            scenario_names=start + model.scenario_names - model.area_names, **tables,
+        )
 
     async def _read_tables_5x(self, info: PanelInfo, model: Model) -> Configuration:
         """Firmware 5.x: the 6.08 name tables at 0xFF0000 + pointer. Every
@@ -213,7 +224,7 @@ class Client:
         )
 
     async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
-        if model.names_base_5x is not None:
+        if model.names_base_5x is not None and not model.tables_5x:
             return await self._read_tables_5x(info, model)
         area_names = await self._names(model.area_names, model.areas)
         # with double zones the name table holds the second zones too (+zones)
@@ -509,7 +520,8 @@ class Client:
             raise ValueError(f"zone {zone_id} is not programmed")
         # the second zone of a double terminal: the same physical index with
         # 0x100 added (as the Inim Home app sends it on a 10100)
-        if zone.physical_index == NO_PHYSICAL_INDEX:
+        # firmware 5.x: terminals known (1050 5.11), exclusion not tried yet
+        if zone.physical_index == NO_PHYSICAL_INDEX or (self._model is not None and self._model.names_base_5x is not None):
             raise SmartLivingCommandError("zone exclusion is not supported on this firmware yet")
         index = zone.physical_index + (DOUBLE_ZONE_INDEX_FLAG if zone.double_of is not None else 0)
         await self._command(EXCLUDE_ADDRESS, exclude_payload(pin, index, excluded))
