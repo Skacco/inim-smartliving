@@ -13,5 +13,62 @@ def test_radio_and_values():
     assert extras.parse_radio(0x00, 0x00) is None
     assert extras.parse_temperature(bytes([0xB4, 0x00])) == 18.0
     assert extras.setpoint(0x43) == 16.7
-    assert extras.parse_battery_voltage(bytes.fromhex("00019b030a18")) == 13.98
+    assert extras.parse_battery_voltage(bytes.fromhex("00019b030a18")) == 13.99
     assert extras.bits(bytes([0x10, 0, 0])) == {5}
+
+
+def test_panel_status():
+    # 10100 6.07, as SmartLeague's "Stato centrale" showed it: all fine, battery
+    # 14.01 V, an area armed, internet access enabled but not connected,
+    # voice board present
+    st = extras.parse_panel_status(bytes.fromhex("00019c030a10"))
+    assert st.battery_voltage == 14.01
+    on = {k for k, v in st.flags.items() if v}
+    assert on == {"internet_access", "voice_board"}
+    assert st.flags["areas_disarmed"] is False and st.flags["internet"] is False
+
+
+def test_detail():
+    # keypads: Alien/S fw 5.03, Joy/GR fw 1.12; expansion via radio; Flex5;
+    # reader on an Alien/G keypad
+    assert extras.parse_detail("keypad", bytes.fromhex("e002352e303313")) == (19, "5.03", 13.31)
+    assert extras.parse_detail("keypad", bytes.fromhex("ed02312e313204")) == (4, "1.12", 13.53)
+    assert extras.parse_detail("expansion", bytes.fromhex("4b03312e30360e")) == (14, "1.06", 13.28)
+    assert extras.parse_detail("expansion", bytes.fromhex("e202352e31300d")) == (13, "5.10", 13.34)
+    assert extras.parse_detail("reader", bytes.fromhex("c102352e303316")) == (22, "5.03", 12.77)
+    assert extras.DEVICE_TYPES[22] == "Lettore su tastiera Alien/G"
+
+
+def test_read_peripherals():
+    import asyncio
+    from types import SimpleNamespace
+    from inim.smartliving import Client
+    from inim.smartliving.const import MODELS
+
+    memory = {
+        (0, 0xFF0000): bytes.fromhex("17000000ff4301000000"),   # readers 1,2,3,5; expansions 1-10, 15, 17
+        (0, 0xFF000A): bytes.fromhex("1f000000"),               # keypads 1-5, no sirens
+        (0, 0x000D06): bytes.fromhex("000000000000"),
+        (0, 0x000D16): bytes.fromhex("000000000000"),
+        (0, 0x000D1C): bytes.fromhex("00000000"),
+        (0, 0x000D02): bytes.fromhex("02000000"),               # reader 2 missing
+        (4, 0x022000): bytes.fromhex("ed02312e313204"),
+    }
+
+    class Proto:
+        async def read(self, bank, address, length):
+            for (b, start), block in memory.items():
+                if b == bank and start <= address and address + length <= start + len(block):
+                    return block[address - start:address - start + length]
+            return bytes(length)
+
+    c = Client.__new__(Client)
+    c._protocol = Proto()
+    c._model = next(m for m in MODELS.values() if m.config_base == 0xFF0000 and m.extras)
+    found = asyncio.run(c.read_peripherals())
+    by = {(p.kind, p.index): p for p in found}
+    assert sorted(k for k, i in by if k == "reader") and [i for k, i in by if k == "reader"] == [1, 2, 3, 5]
+    assert [i for k, i in by if k == "expansion"] == list(range(1, 11)) + [15, 17]
+    assert [i for k, i in by if k == "keypad"] == [1, 2, 3, 4, 5]
+    assert by[("reader", 2)].missing and not by[("reader", 1)].missing
+    assert by[("keypad", 5)].model == "Tastiera Joy/GR" and by[("keypad", 5)].firmware == "1.12"

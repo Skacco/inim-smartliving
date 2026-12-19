@@ -1,4 +1,4 @@
-"""Timers, thermostats, radio devices, Nexus and supply voltage.
+"""Timers, thermostats, radio devices, Nexus, panel status and peripherals.
 
 Addresses as SmartLeague reads them on a SmartLiving 10100 (firmware 6.07),
 offsets relative to the model's configuration base where noted. Read only.
@@ -35,10 +35,11 @@ EXPANSION_TERMINALS = 5
 
 NEXUS_ADDRESS = 0x072000            # 22 bytes
 NEXUS_LENGTH = 22
-POWER_ADDRESS = 0x002005            # 6 bytes: battery voltage at bytes 2-3
+POWER_ADDRESS = 0x002005            # 6 bytes: panel status ("stato_guasti_rt")
 POWER_LENGTH = 6
-# 923 = 13.98 V in SmartLeague
-BATTERY_VOLTAGE_SCALE = 0.015146
+# battery: 10 bits at bytes 2-3, x 0.01516 V (SmartLeague's "Stato centrale":
+# 924 = 14.01 V)
+BATTERY_VOLTAGE_SCALE = 0.01516
 # Nexus supply: 0x036F = 13.82 V in SmartLeague
 NEXUS_VOLTAGE_SCALE = 0.015722
 
@@ -126,7 +127,110 @@ def parse_nexus(raw: bytes) -> Nexus | None:
 
 
 def parse_battery_voltage(raw: bytes) -> float | None:
-    if len(raw) < 4:
+    if len(raw) < 4 or raw[2:4] == b"\xff\xff":
         return None
-    value = int.from_bytes(raw[2:4], "little")
-    return round(value * BATTERY_VOLTAGE_SCALE, 2) if value not in (0, 0xFFFF) else None
+    value = (raw[3] & 0x03) << 8 | raw[2]
+    return round(value * BATTERY_VOLTAGE_SCALE, 2) if value else None
+
+
+# The panel status at POWER_ADDRESS, as SmartLeague's "Stato centrale" shows
+# it: (byte, bit) -> name, on when the bit is set ...
+STATUS_BITS: dict[str, tuple[int, int]] = {
+    "zone_fuse": (0, 0),            # fusibile zone interrotto
+    "ibus_fuse": (0, 1),            # fusibile I-BUS interrotto
+    "battery": (0, 2),              # batteria inefficiente
+    "mains": (0, 3),                # rete 230 V assente
+    "phone_line": (0, 4),           # linea telefonica interrotta
+    "jamming": (0, 5),              # oscuramento radio
+    "wireless_battery": (0, 6),     # batteria bassa zone radio
+    "wireless_missing": (0, 7),     # scomparsa zone radio
+    "tamper_wrench": (4, 4),        # antistrappo centrale
+    "tamper_open": (4, 5),          # antiapertura centrale
+    "readers_tamper": (4, 6),
+    "keypads_tamper": (4, 7),
+    "expansions_tamper": (5, 0),
+    "internet": (1, 6),             # connessione internet attiva
+    "areas_disarmed": (5, 3),       # tutte le aree disinserite
+    "internet_access": (5, 4),      # opzione "Accesso internet" abilitata
+    "service_jumper": (5, 5),       # ponticello in "SERV"
+    "programming": (5, 6),          # centrale in programmazione da tastiera
+}
+# ... these with the opposite sense: on when the bit is clear
+STATUS_BITS_INVERTED: dict[str, tuple[int, int]] = {
+    "voice_board": (5, 7),          # scheda vocale SmartLogos30M presente
+}
+
+
+@dataclass(frozen=True)
+class PanelStatus:
+    battery_voltage: float | None
+    flags: dict[str, bool]          # STATUS_BITS and STATUS_BITS_INVERTED names
+
+
+def parse_panel_status(raw: bytes) -> PanelStatus | None:
+    if len(raw) < POWER_LENGTH:
+        return None
+    flags = {name: bool(raw[b] >> bit & 1) for name, (b, bit) in STATUS_BITS.items()}
+    flags.update({name: not raw[b] >> bit & 1 for name, (b, bit) in STATUS_BITS_INVERTED.items()})
+    return PanelStatus(parse_battery_voltage(raw), flags)
+
+
+# Peripherals ("Dettaglio periferiche"). Present: bit masks in the
+# configuration (offsets from the config base); missing and tampered: bit
+# masks in RAM (bank 0). Bit n = peripheral n + 1.
+PERIPHERAL_KINDS = ("reader", "keypad", "expansion", "siren")
+PRESENT_OFFSET = {"reader": (0x0000, 4), "expansion": (0x0004, 6), "keypad": (0x000A, 2), "siren": (0x000C, 2)}
+MISSING_ADDRESS = {"reader": (0x0D02, 4), "expansion": (0x0D06, 6), "keypad": (0x0D0C, 2), "siren": (0x0D0E, 2)}
+TAMPER_ADDRESS = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A, 2), "siren": (0x0D30, 2)}
+# names: bank 1, 16 bytes each, at config base + offset; at most this many
+NAMES_OFFSET = {"reader": 0x13B0, "keypad": 0x1590, "expansion": 0x1680, "siren": 0x26D0}
+MAX_COUNT = {"reader": 30, "keypad": 15, "expansion": 40, "siren": 10}
+# 7 bytes per device: bank = device index (0-based), address by kind:
+# voltage u16 LE, firmware (4 ASCII), device type
+DETAIL_ADDRESS = {"reader": 0x012000, "keypad": 0x022000, "expansion": 0x032000}
+DETAIL_LENGTH = 7
+DEVICE_TYPES = {
+    0: "Lettore nBy/X", 1: "Lettore nBy/S", 2: "Lettore su tastiera Joy/MAX", 3: "Lettore via radio",
+    4: "Tastiera Joy/GR", 5: "Tastiera Joy/MAX", 6: "Tastiera nCode/S", 7: "Tastiera nCode/G",
+    8: "Tastiera Concept", 9: "Tastiera Sicurit GR", 10: "Tastiera Sicurit MAX",
+    11: "Espansione Sicurit via radio", 12: "Lettore Sicurit via radio", 13: "Espansione Flex5",
+    14: "Espansione Flex5 via radio", 15: "Nexus", 16: "Nexus/G", 17: "Isolatore", 18: "Sirena",
+    19: "Tastiera Alien/S", 20: "Lettore su tastiera Alien/S", 21: "Tastiera Alien/G",
+    22: "Lettore su tastiera Alien/G", 23: "Alimentatore LIVPWR100", 24: "Flex5/DAC",
+    32: "Tastiera Aria", 33: "Sirena Hedera", 34: "Tastiera Aria cablata", 35: "Lettore su tastiera Aria cablata",
+}
+
+
+@dataclass(frozen=True)
+class Peripheral:
+    kind: str           # PERIPHERAL_KINDS
+    index: int          # 1-based
+    name: str
+    missing: bool
+    tampered: bool
+    device_type: int | None = None
+    model: str | None = None
+    firmware: str | None = None
+    voltage: float | None = None
+
+
+def parse_detail(kind: str, raw: bytes) -> tuple[int | None, str | None, float | None]:
+    """(type, firmware, voltage) from the 7 bytes, with SmartLeague's formulas
+    (LeggiInfoDevices); readers of type 0 and 1 have no voltage."""
+    if len(raw) < DETAIL_LENGTH or raw[6] == 0xFF:
+        return None, None, None
+    kind_byte, value = raw[6], int.from_bytes(raw[0:2], "little")
+    firmware = _text(raw[2:6])
+    if kind == "reader" and kind_byte in (0, 1):
+        voltage = None
+    # SmartLeague adds 0.5 to these two before printing: kept, so the values
+    # are the ones it shows
+    elif kind_byte in (3, 14):          # radio transceivers
+        voltage = value * 419.1 / 27648 + 0.5
+    elif kind_byte == 24:
+        voltage = value / 1000
+    elif kind_byte == 32:
+        voltage = float(raw[0])
+    else:
+        voltage = value * 695 / 39936 + 0.5
+    return kind_byte, firmware, round(voltage, 2) if voltage is not None else None

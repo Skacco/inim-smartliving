@@ -396,6 +396,46 @@ class Client:
         return extras.parse_battery_voltage(
             await self._protocol.read(BANK_MAIN, extras.POWER_ADDRESS, extras.POWER_LENGTH))
 
+    async def read_panel_status(self) -> extras.PanelStatus | None:
+        """Faults and flags of SmartLeague's "Stato centrale", and the battery voltage."""
+        if self._extras_model() is None:
+            return None
+        return extras.parse_panel_status(
+            await self._protocol.read(BANK_MAIN, extras.POWER_ADDRESS, extras.POWER_LENGTH))
+
+    async def read_peripherals(self, details: bool = True) -> list[extras.Peripheral]:
+        """Readers, keypads, expansions and sirens on the bus (SmartLeague's
+        "Dettaglio periferiche"): present, missing, tampered and, with
+        details, type, firmware and supply voltage."""
+        model = self._extras_model()
+        if model is None:
+            return []
+        result: list[extras.Peripheral] = []
+        for kind in extras.PERIPHERAL_KINDS:
+            offset, length = extras.PRESENT_OFFSET[kind]
+            present = sorted(i for i in extras.bits(await self._config(offset, length))
+                             if i <= extras.MAX_COUNT[kind])
+            if not present:
+                continue
+            missing = extras.bits(await self._protocol.read(BANK_MAIN, *extras.MISSING_ADDRESS[kind]))
+            tampered = extras.bits(await self._protocol.read(BANK_MAIN, *extras.TAMPER_ADDRESS[kind]))
+            names = await self._names(model.config_base + extras.NAMES_OFFSET[kind], max(present))
+            for index in present:
+                device_type = firmware = voltage = None
+                if details and kind in extras.DETAIL_ADDRESS and index not in missing:
+                    try:
+                        raw = await self._protocol.read(index - 1, extras.DETAIL_ADDRESS[kind], extras.DETAIL_LENGTH)
+                    except SmartLivingError:
+                        raw = b""
+                    device_type, firmware, voltage = extras.parse_detail(kind, raw)
+                result.append(extras.Peripheral(
+                    kind = kind, index = index, name = names.get(index, ""),
+                    missing = index in missing, tampered = index in tampered,
+                    device_type = device_type, model = extras.DEVICE_TYPES.get(device_type) if device_type is not None else None,
+                    firmware = firmware, voltage = voltage,
+                ))
+        return result
+
     async def read_status(self) -> Status:
         """Live state of areas and of the configured zones."""
         if self._configuration is None or self._model is None:
