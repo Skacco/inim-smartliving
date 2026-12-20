@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import replace
 
 from .const import (
@@ -82,7 +83,7 @@ from .commands import (
 )
 from . import extras
 from .const import Model
-from .protocol import Protocol, SmartLivingCommandError, SmartLivingError
+from .protocol import Protocol, SmartLivingCommandError, SmartLivingConnectionError, SmartLivingError
 
 
 class UnsupportedModelError(SmartLivingError):
@@ -429,18 +430,28 @@ class Client:
             for p in by_physical if p >= extras.CENTRAL_TERMINALS
         })
         result: dict[int, extras.RadioStatus] = {}
+        # an expansion that is not a radio receiver may not answer these pages
+        # (the panel closes the connection): that expansion is left out for an
+        # hour, the others are still read
+        skip: dict[int, float] = self.__dict__.setdefault("_radio_skip", {})
+        now = time.monotonic()
         for bank in banks:
             if bank > 0x0F:
                 break
-            battery = await self._protocol.read(bank, extras.RADIO_BATTERY_ADDRESS, extras.EXPANSION_TERMINALS)
-            for slot in range(min(len(battery), extras.EXPANSION_TERMINALS)):
-                zone = by_physical.get(extras.CENTRAL_TERMINALS + bank * extras.EXPANSION_TERMINALS + slot)
-                if zone is None or not 1 <= battery[slot] <= 100:
-                    continue
-                field = await self._protocol.read(bank, extras.RADIO_FIELD_ADDRESS + slot, 1)
-                status = extras.parse_radio(field[0], battery[slot]) if field else None
-                if status is not None:
-                    result[zone] = status
+            if now - skip.get(bank, -3600.0) < 3600:
+                continue
+            try:
+                battery = await self._protocol.read(bank, extras.RADIO_BATTERY_ADDRESS, extras.EXPANSION_TERMINALS)
+                for slot in range(min(len(battery), extras.EXPANSION_TERMINALS)):
+                    zone = by_physical.get(extras.CENTRAL_TERMINALS + bank * extras.EXPANSION_TERMINALS + slot)
+                    if zone is None or not 1 <= battery[slot] <= 100:
+                        continue
+                    field = await self._protocol.read(bank, extras.RADIO_FIELD_ADDRESS + slot, 1)
+                    status = extras.parse_radio(field[0], battery[slot]) if field else None
+                    if status is not None:
+                        result[zone] = status
+            except SmartLivingConnectionError:
+                skip[bank] = now
         return result
 
     async def read_nexus(self) -> extras.Nexus | None:
