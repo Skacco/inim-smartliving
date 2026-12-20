@@ -298,43 +298,68 @@ class Client:
     # Timers, thermostats, radio devices, Nexus, supply (models with
     # `extras`; see extras.py). Read only.
     # ------------------------------------------------------------------
-    def _extras_model(self) -> Model | None:
+    def _layout(self) -> dict | None:
+        """The extras layout of this panel (extras.LAYOUTS), or None."""
         model = self._model
-        return model if model is not None and model.extras else None
+        if model is None:
+            return None
+        if model.tables_5x:
+            return extras.LAYOUTS.get((model.name, 5))
+        if model.names_base_5x is not None:   # 5.x tables not known: nothing
+            return None
+        return extras.LAYOUTS.get((model.name, 6))
+
+    def _extras_model(self) -> Model | None:
+        return self._model if self._layout() is not None else None
 
     @property
     def supports_timers(self) -> bool:
-        """Timers readable on this panel (10100 6.x; 1050 5.x from SmartLeague's map)."""
+        return self._layout() is not None
+
+    @property
+    def supports_thermostats(self) -> bool:
+        return self._layout() is not None
+
+    @property
+    def supports_radio(self) -> bool:
+        return self._layout() is not None
+
+    @property
+    def supports_peripherals(self) -> bool:
+        return self._layout() is not None
+
+    @property
+    def supports_panel_status(self) -> bool:
+        """Panel status ("Stato centrale"), battery and Nexus pages."""
+        layout = self._layout()
+        return bool(layout and layout["status"])
+
+    async def _names_of(self, kind: str, fixed_offset: int, count: int) -> dict[int, str]:
+        """Names of timers, keypads, ...: at the fixed offset (10100 6.x) or
+        where the name pointer at 0x4014 + ... says."""
         model = self._model
-        if model is None:
-            return False
-        return bool(model.extras or (model.tables_5x and model.name in extras.TIMERS_5X))
+        layout = self._layout()
+        assert model is not None and layout is not None
+        if layout["names"] == "fixed":
+            return await self._names(model.config_base + fixed_offset, count)
+        pointers = await self._protocol.read(
+            BANK_MAIN, NAME_POINTERS_ADDRESS, extras.NAME_POINTERS_END - NAME_POINTERS_ADDRESS)
+        pointer = parse_name_pointer(pointers, extras.NAME_POINTER[kind] - NAME_POINTERS_ADDRESS)
+        return await self._names(model.config_base + pointer, count) if pointer else {}
 
     async def read_timers(self) -> dict[int, extras.Timer]:
         """{timer: Timer}; {} on models without known addresses."""
-        five = self._model if self._model is not None and self._model.tables_5x else None
-        layout = extras.TIMERS_5X.get(five.name) if five is not None else None
-        if five is not None and layout is not None:
-            count = layout["count"]
-            size = (count + 7) // 8
-            pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
-            pointer = parse_name_pointer(pointers, extras.TIMER_NAMES_POINTER - NAME_POINTERS_ADDRESS)
-            names = await self._names(five.config_base + pointer, count) if pointer else {}
-            active = extras.bits(await self._protocol.read(BANK_MAIN, layout["active"], size))
-            enabled = extras.bits(await self._config(layout["enabled"], size))
-            return {
-                t: extras.Timer(t, names.get(t, ""), t in active, t in enabled)
-                for t in range(1, count + 1)
-            }
-        model = self._extras_model()
-        if model is None:
+        layout = self._layout()
+        if layout is None:
             return {}
-        names = await self._names(model.config_base + extras.TIMER_NAMES_OFFSET, extras.TIMERS)
-        active = extras.bits(await self._protocol.read(BANK_MAIN, extras.TIMERS_ACTIVE_ADDRESS, 3))
-        enabled = extras.bits(await self._config(extras.TIMERS_ENABLED_OFFSET, 3))
+        count, active_address, enabled_offset = layout["timers"]
+        size = (count + 7) // 8
+        names = await self._names_of("timer", extras.TIMER_NAMES_OFFSET, count)
+        active = extras.bits(await self._protocol.read(BANK_MAIN, active_address, size))
+        enabled = extras.bits(await self._config(enabled_offset, size))
         return {
             t: extras.Timer(t, names.get(t, ""), t in active, t in enabled)
-            for t in range(1, extras.TIMERS + 1)
+            for t in range(1, count + 1)
         }
 
     async def read_thermostats(self) -> dict[int, extras.Thermostat]:
@@ -346,7 +371,8 @@ class Client:
                    if k <= extras.KEYPADS]
         if not keypads:
             return {}
-        names = await self._names(model.config_base + extras.KEYPAD_NAMES_OFFSET, max(keypads))
+        names = await self._names_of("keypad", extras.KEYPAD_NAMES_OFFSET, max(keypads))
+        program_bank, program_offset = self._layout()["thermostat"]
         result: dict[int, extras.Thermostat] = {}
         for keypad in keypads:
             bank = keypad - 1
@@ -356,8 +382,8 @@ class Client:
             temperature = extras.parse_temperature(
                 await self._protocol.read(bank, extras.THERMOSTAT_TEMP_ADDRESS, 2))
             program = await self._protocol.read(
-                BANK_NAMES,
-                model.config_base + extras.THERMOSTAT_PROGRAM_OFFSET + bank * extras.THERMOSTAT_PROGRAM_SIZE,
+                program_bank,
+                model.config_base + program_offset + bank * extras.THERMOSTAT_PROGRAM_SIZE,
                 3,
             )
             result[keypad] = extras.Thermostat(
@@ -375,7 +401,8 @@ class Client:
         where the write address is not known.
         """
         model = self._extras_model()
-        if model is None or model.names_base_5x is not None or model.config_base != 0xFF0000:
+        layout = self._layout()
+        if model is None or not (layout and layout["verified"]) or model.config_base != 0xFF0000:
             raise SmartLivingCommandError("thermostat setpoint not supported on this firmware yet")
         if not 1 <= keypad <= extras.KEYPADS:
             raise ValueError(f"keypad {keypad} out of range")
@@ -415,7 +442,7 @@ class Client:
 
     async def read_nexus(self) -> extras.Nexus | None:
         """The Nexus (GSM) module, or None."""
-        if self._extras_model() is None:
+        if not self.supports_panel_status:
             return None
         try:
             raw = await self._protocol.read(BANK_MAIN, extras.NEXUS_ADDRESS, extras.NEXUS_LENGTH)
@@ -424,14 +451,14 @@ class Client:
         return extras.parse_nexus(raw)
 
     async def read_battery_voltage(self) -> float | None:
-        if self._extras_model() is None:
+        if not self.supports_panel_status:
             return None
         return extras.parse_battery_voltage(
             await self._protocol.read(BANK_MAIN, extras.POWER_ADDRESS, extras.POWER_LENGTH))
 
     async def read_panel_status(self) -> extras.PanelStatus | None:
         """Faults and flags of SmartLeague's "Stato centrale", and the battery voltage."""
-        if self._extras_model() is None:
+        if not self.supports_panel_status:
             return None
         return extras.parse_panel_status(
             await self._protocol.read(BANK_MAIN, extras.POWER_ADDRESS, extras.POWER_LENGTH))
@@ -450,9 +477,10 @@ class Client:
                              if i <= extras.MAX_COUNT[kind])
             if not present:
                 continue
-            missing = extras.bits(await self._protocol.read(BANK_MAIN, *extras.MISSING_ADDRESS[kind]))
-            tampered = extras.bits(await self._protocol.read(BANK_MAIN, *extras.TAMPER_ADDRESS[kind]))
-            names = await self._names(model.config_base + extras.NAMES_OFFSET[kind], max(present))
+            layout = self._layout()
+            missing = extras.bits(await self._protocol.read(BANK_MAIN, *layout["missing"][kind]))
+            tampered = extras.bits(await self._protocol.read(BANK_MAIN, *layout["tampered"][kind]))
+            names = await self._names_of(kind, extras.NAMES_OFFSET[kind], max(present))
             for index in present:
                 device_type = firmware = voltage = None
                 if details and kind in extras.DETAIL_ADDRESS and index not in missing:

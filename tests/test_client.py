@@ -125,10 +125,11 @@ async def panel():
 async def test_firmware_5_names_at_0xff0000():
     """1050 firmware 5.11: name pointers from 0x8100, names at 0xFF0000 + pointer."""
     fake = FakePanel(firmware=b"5.11 01050  ")
-    pointers = bytes.fromhex("0000a000e006000a400be00b200d6013501430160017")
+    # name pointers 0x4014-0x402F (areas ... outputs, macros, events, sirens)
+    pointers = bytes.fromhex("0000a000e006000a400be00b200d6013501430160017a0174018e018")
     fake.memory = {k: v for k, v in fake.memory.items() if k[0] == 0 and k[1] < 0x010000}
     fake.memory[(0, 0x004014)] = b"".join(
-        (int.from_bytes(pointers[i:i + 2], "little") + 0x8100).to_bytes(2, "little") for i in range(0, 22, 2)
+        (int.from_bytes(pointers[i:i + 2], "little") + 0x8100).to_bytes(2, "little") for i in range(0, 28, 2)
     )
     fake.memory[(1, 0xFF8100)] = _names(["A1-PERIM CAMERE", "A2-VOL.APPART."] + [f"Area {n}" for n in range(3, 11)])
     fake.memory[(1, 0xFF81A0)] = _names(["SABOT.SIR.ESTERN", "PORTA INGRESSO", "", "FIN.LETTO.LORE"] + [""] * 46)
@@ -141,12 +142,25 @@ async def test_firmware_5_names_at_0xff0000():
     fake.memory[(1, 0xFF9730)] = _names(["NOTTE", "IRRIGAZIONE"] + [f"TIMER      {n:03d}" for n in range(3, 11)])
     fake.memory[(0, 0x000D9E)] = bytes([0b00000010, 0])
     fake.memory[(0, 0xFFD22C)] = bytes([0b00000011, 0])
+    # keypad 1 with a thermostat: present mask at config + 0x0A, name at
+    # 0xFF0000 + pointer 0x401C, program at config + 0x7740 (bank 0 on 5.x),
+    # missing and tampered keypads at 0x0D0A / 0x0D26 (5.1x map)
+    fake.memory[(0, 0xFF000A)] = bytes([0b00000001, 0])
+    fake.memory[(1, 0xFF8C40)] = _names(["TAST. INGRESSO"])
+    fake.memory[(0, 0x020459)] = b"\x01"
+    fake.memory[(0, 0x02075A)] = (215).to_bytes(2, "little")
+    fake.memory[(0, 0xFF7740)] = bytes([1, 0, 0x64])
+    fake.memory[(0, 0x000D0A)] = bytes([0b00000001, 0])
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:
         client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
         config = await client.read_configuration()
         assert client.supports_timers
         timers = await client.read_timers()
+        thermostats = await client.read_thermostats()
+        peripherals = await client.read_peripherals(details=False)
+        assert not client.supports_panel_status
+        assert await client.read_panel_status() is None
         events = await client.read_events(10)
         with pytest.raises(SmartLivingCommandError):
             await client.set_zone_excluded("123456", 1, True)
@@ -170,6 +184,10 @@ async def test_firmware_5_names_at_0xff0000():
     assert timers[1].name == "NOTTE" and timers[1].enabled and not timers[1].active
     assert timers[2].name == "IRRIGAZIONE" and timers[2].enabled and timers[2].active
     assert not timers[3].enabled and not timers[3].active
+    assert list(thermostats) == [1] and thermostats[1].name == "TAST. INGRESSO"
+    assert thermostats[1].manual_setpoint == 20.0
+    keypads = [p for p in peripherals if p.kind == "keypad"]
+    assert [(p.index, p.name, p.missing) for p in keypads] == [(1, "TAST. INGRESSO", True)]
 
 
 async def test_configuration_of_a_real_1050(panel):

@@ -18,17 +18,39 @@ TIMER_NAMES_OFFSET = 0x2530         # bank 1, 16 bytes each
 TIMERS = 20
 TIMERS_ACTIVE_ADDRESS = 0x000E32    # 3 bytes, bit = timer - 1
 TIMERS_ENABLED_OFFSET = 0xF6A9      # 3 bytes, bit = timer - 1
-# Firmware 5.x, per model: SmartLeague's memory map for firmware 5.1x
-# (Centrale5.dll, maps_510; the same map holds the 1050 5.11 tables found
-# on the panel: terminal table 0x69B3, terminal records 0x489E, zone records
-# 0x451A, scenario records 0x648E). count timers, a bit mask of
-# ceil(count / 8) bytes: "stato_timers_rt" (live, bank 0) and
-# "eep_user_timer_enable" (configuration base + offset); names at
-# configuration base + the name pointer at 0x4026 ("k_sw_str_timers").
-TIMERS_5X = {
-    "SmartLiving 1050": dict(count=10, active=0x000D9E, enabled=0xD22C),
+# Per model and firmware generation, from SmartLeague's memory maps
+# (Centrale5.dll: maps_510 for firmware 5.1x, maps_600 for 6.x). The 6.x map
+# gives for the 10100 the addresses read on Lorenzo's 10100 6.07 above; the
+# 5.1x map gives for the 1050 the tables found on his 1050 5.11 (terminal
+# table 0x69B3, terminal records 0x489E, zone records 0x451A, scenario
+# records 0x648E). Keys: timers (count, "stato_timers_rt" in RAM,
+# "eep_user_timer_enable" from the configuration base; masks of
+# ceil(count / 8) bytes), names ("fixed": the offsets above, "pointers": the
+# name pointers at 0x4014, "k_sw_str_*", from the configuration base),
+# thermostat programs (bank, offset from the configuration base,
+# "eep_prg_termostato"), the RAM masks of missing and tampered peripherals,
+# and whether the panel status ("Stato centrale") and Nexus pages are known.
+_MISSING_6 = {"reader": (0x0D02, 4), "expansion": (0x0D06, 6), "keypad": (0x0D0C, 2), "siren": (0x0D0E, 2)}
+_TAMPER_6 = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A, 2), "siren": (0x0D30, 2)}
+_MISSING_5 = {"reader": (0x0D00, 4), "expansion": (0x0D04, 6), "keypad": (0x0D0A, 2), "siren": (0x0D0C, 2)}
+_TAMPER_5 = {"reader": (0x0D18, 4), "expansion": (0x0D12, 6), "keypad": (0x0D26, 2), "siren": (0x0D2C, 2)}
+LAYOUTS = {
+    ("SmartLiving 10100", 6): dict(
+        timers=(20, 0x0E32, 0xF6A9), names="fixed", thermostat=(1, 0x8400),
+        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=True,
+    ),
+    ("SmartLiving 1050", 6): dict(
+        timers=(10, 0x0DA4, 0xF42C), names="pointers", thermostat=(1, 0x8400),
+        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
+    ),
+    ("SmartLiving 1050", 5): dict(
+        timers=(10, 0x0D9E, 0xD22C), names="pointers", thermostat=(0, 0x7740),
+        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
+    ),
 }
-TIMER_NAMES_POINTER = 0x4026
+# name pointers (k_sw_str_*), 2 bytes each, from 0x4014
+NAME_POINTER = {"reader": 0x401A, "keypad": 0x401C, "expansion": 0x401E, "timer": 0x4026, "siren": 0x402E}
+NAME_POINTERS_END = 0x4030
 
 # per keypad (bank = keypad - 1)
 THERMOSTAT_FLAG_ADDRESS = 0x020459  # non-zero on keypads with a thermostat
