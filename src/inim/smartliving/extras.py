@@ -43,14 +43,9 @@ LAYOUTS = {
         timers=(10, 0x0DA4, 0xF42C), names="pointers", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
     ),
-    # 5.x: only the timers. On Lorenzo's 1050 5.11 the peripheral masks the
-    # 5.1x map gives (configuration base + 0x00 ...) do not hold peripherals
-    # (readers 17-30 "present", "unknown bank 0x10"), and the radio pages do
-    # not answer: peripherals, thermostats (keypad mask) and radio stay off.
     ("SmartLiving 1050", 5): dict(
         timers=(10, 0x0D9E, 0xD22C), names="pointers", thermostat=(0, 0x7740),
         missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        peripherals=False, thermostats=False, radio=False,
     ),
 }
 # name pointers (k_sw_str_*), 2 bytes each, from 0x4014
