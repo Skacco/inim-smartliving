@@ -318,15 +318,18 @@ class Client:
 
     @property
     def supports_thermostats(self) -> bool:
-        return self._layout() is not None
+        layout = self._layout()
+        return layout is not None and layout.get("thermostats", True)
 
     @property
     def supports_radio(self) -> bool:
-        return self._layout() is not None
+        layout = self._layout()
+        return layout is not None and layout.get("radio", True)
 
     @property
     def supports_peripherals(self) -> bool:
-        return self._layout() is not None
+        layout = self._layout()
+        return layout is not None and layout.get("peripherals", True)
 
     @property
     def supports_panel_status(self) -> bool:
@@ -365,7 +368,7 @@ class Client:
     async def read_thermostats(self) -> dict[int, extras.Thermostat]:
         """{keypad: Thermostat} for the keypads with a thermostat."""
         model = self._extras_model()
-        if model is None:
+        if model is None or not self.supports_thermostats:
             return {}
         keypads = [k for k in sorted(extras.bits(await self._config(extras.KEYPAD_MASK_OFFSET, 2)))
                    if k <= extras.KEYPADS]
@@ -413,7 +416,7 @@ class Client:
 
     async def read_radio(self) -> dict[int, extras.RadioStatus]:
         """{zone: RadioStatus} for the zones on radio receivers (expansions)."""
-        if self._extras_model() is None:
+        if self._extras_model() is None or not self.supports_radio:
             return {}
         if self._configuration is None:
             await self.read_configuration()
@@ -468,7 +471,7 @@ class Client:
         "Dettaglio periferiche"): present, missing, tampered and, with
         details, type, firmware and supply voltage."""
         model = self._extras_model()
-        if model is None:
+        if model is None or not self.supports_peripherals:
             return []
         result: list[extras.Peripheral] = []
         for kind in extras.PERIPHERAL_KINDS:
@@ -486,7 +489,7 @@ class Client:
                 if details and kind in extras.DETAIL_ADDRESS and index not in missing:
                     try:
                         raw = await self._protocol.read(index - 1, extras.DETAIL_ADDRESS[kind], extras.DETAIL_LENGTH)
-                    except SmartLivingError:
+                    except (SmartLivingError, ValueError):   # ValueError: a device page the protocol cannot read
                         raw = b""
                     device_type, firmware, voltage = extras.parse_detail(kind, raw)
                 result.append(extras.Peripheral(

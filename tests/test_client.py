@@ -159,6 +159,8 @@ async def test_firmware_5_names_at_0xff0000():
         timers = await client.read_timers()
         thermostats = await client.read_thermostats()
         peripherals = await client.read_peripherals(details=False)
+        assert client.supports_timers
+        assert not (client.supports_thermostats or client.supports_radio or client.supports_peripherals)
         assert not client.supports_panel_status
         assert await client.read_panel_status() is None
         events = await client.read_events(10)
@@ -184,10 +186,8 @@ async def test_firmware_5_names_at_0xff0000():
     assert timers[1].name == "NOTTE" and timers[1].enabled and not timers[1].active
     assert timers[2].name == "IRRIGAZIONE" and timers[2].enabled and timers[2].active
     assert not timers[3].enabled and not timers[3].active
-    assert list(thermostats) == [1] and thermostats[1].name == "TAST. INGRESSO"
-    assert thermostats[1].manual_setpoint == 20.0
-    keypads = [p for p in peripherals if p.kind == "keypad"]
-    assert [(p.index, p.name, p.missing) for p in keypads] == [(1, "TAST. INGRESSO", True)]
+    # off on 5.x: the peripheral masks of the 5.1x map are not peripherals there
+    assert thermostats == {} and peripherals == []
 
 
 async def test_configuration_of_a_real_1050(panel):
