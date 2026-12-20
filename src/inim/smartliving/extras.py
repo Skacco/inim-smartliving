@@ -63,6 +63,8 @@ THERMOSTAT_SETPOINT_INDEX = 2  # manual setpoint byte in the program block
 RADIO_FIELD_ADDRESS = 0x03040D      # 1 byte per terminal: 0x20 + field (0-7)
 RADIO_BATTERY_ADDRESS = 0x030443    # 5 bytes: battery % per terminal
 RADIO_FIELD_MAX = 7
+# expansion types (DEVICE_TYPES) that receive radio zones
+RADIO_EXPANSION_TYPES = frozenset({3, 11, 14})   # radio transceivers (as parse_detail), Sicurit via radio, Flex5 via radio
 CENTRAL_TERMINALS = 10              # physical 0-9 on the panel itself
 EXPANSION_TERMINALS = 5
 

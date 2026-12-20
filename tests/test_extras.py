@@ -72,3 +72,44 @@ def test_read_peripherals():
     assert [i for k, i in by if k == "keypad"] == [1, 2, 3, 4, 5]
     assert by[("reader", 2)].missing and not by[("reader", 1)].missing
     assert by[("keypad", 5)].model == "Tastiera Joy/GR" and by[("keypad", 5)].firmware == "1.12"
+
+
+def test_read_radio_only_radio_expansions():
+    """Radio pages only on expansions of a radio type: a wired expansion does
+    not answer them and the panel closes the connection (Lorenzo's 10100)."""
+    import asyncio
+    from types import SimpleNamespace
+    from inim.smartliving import Client
+    from inim.smartliving.const import MODELS
+
+    reads = []
+    memory = {
+        (0, 0x032000): bytes.fromhex("e202352e31300d"),   # expansion 1: Flex5 (wired)
+        (1, 0x032000): bytes.fromhex("4b03312e30360e"),   # expansion 2: Flex5 via radio
+        (1, extras.RADIO_BATTERY_ADDRESS): bytes([54, 0, 0, 0, 0]),
+        (1, extras.RADIO_FIELD_ADDRESS): bytes([0x25]),
+    }
+
+    class Proto:
+        async def read(self, bank, address, length):
+            reads.append((bank, address))
+            if bank == 0 and address in (extras.RADIO_BATTERY_ADDRESS, extras.RADIO_FIELD_ADDRESS):
+                raise AssertionError("radio page read on a wired expansion")
+            for (b, start), block in memory.items():
+                if b == bank and start <= address and address + length <= start + len(block):
+                    return block[address - start:address - start + length]
+            return bytes(length)
+
+    c = Client.__new__(Client)
+    c._protocol = Proto()
+    c._model = next(m for m in MODELS.values() if m.config_base == 0xFF0000 and m.extras)
+    zones = {
+        1: SimpleNamespace(zone_id=1, physical_index=10, double_of=None),   # expansion 1 T1
+        2: SimpleNamespace(zone_id=2, physical_index=15, double_of=None),   # expansion 2 T1
+    }
+    c._configuration = SimpleNamespace(zones=zones)
+    assert asyncio.run(c.read_radio()) == {2: extras.RadioStatus(5, 54)}
+    # the types are kept: a second read does not ask them again
+    reads.clear()
+    asyncio.run(c.read_radio())
+    assert (1, 0x032000) not in reads and (0, 0x032000) not in reads
