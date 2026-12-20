@@ -18,6 +18,17 @@ TIMER_NAMES_OFFSET = 0x2530         # bank 1, 16 bytes each
 TIMERS = 20
 TIMERS_ACTIVE_ADDRESS = 0x000E32    # 3 bytes, bit = timer - 1
 TIMERS_ENABLED_OFFSET = 0xF6A9      # 3 bytes, bit = timer - 1
+# Firmware 5.x, per model: SmartLeague's memory map for firmware 5.1x
+# (Centrale5.dll, maps_510; the same map holds the 1050 5.11 tables found
+# on the panel: terminal table 0x69B3, terminal records 0x489E, zone records
+# 0x451A, scenario records 0x648E). count timers, a bit mask of
+# ceil(count / 8) bytes: "stato_timers_rt" (live, bank 0) and
+# "eep_user_timer_enable" (configuration base + offset); names at
+# configuration base + the name pointer at 0x4026 ("k_sw_str_timers").
+TIMERS_5X = {
+    "SmartLiving 1050": dict(count=10, active=0x000D9E, enabled=0xD22C),
+}
+TIMER_NAMES_POINTER = 0x4026
 
 # per keypad (bank = keypad - 1)
 THERMOSTAT_FLAG_ADDRESS = 0x020459  # non-zero on keypads with a thermostat

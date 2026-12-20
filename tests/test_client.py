@@ -136,10 +136,17 @@ async def test_firmware_5_names_at_0xff0000():
     fake.memory[(1, 0xFF9800)] = _names(["SIRENA", "USCITA     001", "OUT 2 TERMOSTATO"])
     for name in ("TERMINAL_TABLE", "TERMINAL_RECORDS", "ZONE_RECORDS", "SCENARIO_RECORDS"):
         fake.memory[(0, 0xFF0000 + getattr(data511, name + "_OFFSET"))] = getattr(data511, name)
+    # timers (SmartLeague's 5.1x map): names at 0xFF0000 + pointer 0x4026,
+    # live state at 0x0D9E, enabled at 0xFF0000 + 0xD22C, 10 timers
+    fake.memory[(1, 0xFF9730)] = _names(["NOTTE", "IRRIGAZIONE"] + [f"TIMER      {n:03d}" for n in range(3, 11)])
+    fake.memory[(0, 0x000D9E)] = bytes([0b00000010, 0])
+    fake.memory[(0, 0xFFD22C)] = bytes([0b00000011, 0])
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:
         client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
         config = await client.read_configuration()
+        assert client.supports_timers
+        timers = await client.read_timers()
         events = await client.read_events(10)
         with pytest.raises(SmartLivingCommandError):
             await client.set_zone_excluded("123456", 1, True)
@@ -159,6 +166,10 @@ async def test_firmware_5_names_at_0xff0000():
     assert config.scenarios[6].modes == {1: 4, 2: 4, 3: 1, 4: 4}
     assert config.outputs[51].name == "SIRENA" and config.outputs[53].name == "OUT 2 TERMOSTATO"
     assert events == []  # the 5.x event log is not known yet
+    assert sorted(timers) == list(range(1, 11))
+    assert timers[1].name == "NOTTE" and timers[1].enabled and not timers[1].active
+    assert timers[2].name == "IRRIGAZIONE" and timers[2].enabled and timers[2].active
+    assert not timers[3].enabled and not timers[3].active
 
 
 async def test_configuration_of_a_real_1050(panel):

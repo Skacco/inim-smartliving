@@ -302,8 +302,30 @@ class Client:
         model = self._model
         return model if model is not None and model.extras else None
 
+    @property
+    def supports_timers(self) -> bool:
+        """Timers readable on this panel (10100 6.x; 1050 5.x from SmartLeague's map)."""
+        model = self._model
+        if model is None:
+            return False
+        return bool(model.extras or (model.tables_5x and model.name in extras.TIMERS_5X))
+
     async def read_timers(self) -> dict[int, extras.Timer]:
         """{timer: Timer}; {} on models without known addresses."""
+        five = self._model if self._model is not None and self._model.tables_5x else None
+        layout = extras.TIMERS_5X.get(five.name) if five is not None else None
+        if five is not None and layout is not None:
+            count = layout["count"]
+            size = (count + 7) // 8
+            pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
+            pointer = parse_name_pointer(pointers, extras.TIMER_NAMES_POINTER - NAME_POINTERS_ADDRESS)
+            names = await self._names(five.config_base + pointer, count) if pointer else {}
+            active = extras.bits(await self._protocol.read(BANK_MAIN, layout["active"], size))
+            enabled = extras.bits(await self._config(layout["enabled"], size))
+            return {
+                t: extras.Timer(t, names.get(t, ""), t in active, t in enabled)
+                for t in range(1, count + 1)
+            }
         model = self._extras_model()
         if model is None:
             return {}
