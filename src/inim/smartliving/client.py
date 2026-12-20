@@ -557,7 +557,7 @@ class Client:
         pointer = raw[0] | (raw[1] << 8)
         events = []
         for back in range(count):
-            address = event_address(pointer, back, EVENT_BASE, EVENT_LENGTH)
+            address = event_address(pointer, back, EVENT_BASE, EVENT_LENGTH, model.event_capacity)
             if address is None:
                 break
             data = await self._protocol.read(BANK_NAMES, model.config_base + address, EVENT_LENGTH)

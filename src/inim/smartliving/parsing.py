@@ -189,14 +189,24 @@ _EPOCH = datetime(2000, 1, 1)
 _AREA_EVENTS = {0x8A, 0x8C, 0x8D, 0x0A, 0x0C, 0x95, 0x96}
 _ZONE_EVENTS = {0x80, 0x00, 0x85, 0x05}
 SCENARIO_EVENT = 0x9E
-KNOWN_EVENT_CODES = _AREA_EVENTS | _ZONE_EVENTS | {SCENARIO_EVENT, 0xBA, 0xC2, 0x42, 0x9B, 0x1B}
+# event types 0x00-0x71 (SmartLeague's list), top bit = start, clear = restore
+EVENT_TYPES = 0x72
+KNOWN_EVENT_CODES = frozenset(c for c in range(256) if c & 0x7F < EVENT_TYPES)
 
 
-def event_address(pointer: int, back: int, base: int, length: int) -> int | None:
-    """Names-bank address of the event `back` steps before the newest one."""
-    newest = ((pointer - 1) * length + base) & 0xFFFF
-    position = newest - back * length
-    return position if position >= 0 else None
+def event_address(pointer: int, back: int, base: int, length: int, capacity: int | None = None) -> int | None:
+    """Names-bank address of the event `back` steps before the newest one.
+    The log is a ring of `capacity` records from `base`: once full, the
+    pointer starts again from the first record and the older events are at
+    the end of the ring. Without a known capacity the read stops at `base`."""
+    slot = pointer - 1 - back
+    if capacity:
+        if back >= capacity:
+            return None
+        slot %= capacity
+    elif slot < 0:
+        return None
+    return (base + slot * length) & 0xFFFF
 
 
 def parse_event(raw: bytes, index: int, areas: int) -> Event:

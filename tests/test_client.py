@@ -466,8 +466,20 @@ def test_event_plausibility():
     now = datetime(2026, 11, 26)
     good = Event(1, datetime(2026, 11, 1), 0x8A, frozenset({1}), None, None, 3, b"")
     future = Event(2, datetime(2030, 1, 1), 0x8A, frozenset(), None, None, None, b"")
-    unknown = Event(3, datetime(2026, 1, 1), 0x77, frozenset(), None, None, None, b"")
+    unknown = Event(3, datetime(2026, 1, 1), 0x76, frozenset(), None, None, None, b"")
     assert plausible_events([good], now)
     assert not plausible_events([good, future], now)
     assert not plausible_events([unknown], now)
     assert not plausible_events([], now)
+
+
+def test_event_ring_wraps():
+    from inim.smartliving.parsing import event_address
+    base, length = 0x9204, 9
+    # full log, newest event in the 3rd record: the 4th older one is the last record
+    assert event_address(3, 0, base, length, 1000) == base + 2 * length
+    assert event_address(3, 2, base, length, 1000) == base
+    assert event_address(3, 3, base, length, 1000) == base + 999 * length
+    assert event_address(3, 1000, base, length, 1000) is None
+    # capacity not known: stop at the start of the ring instead of reading before it
+    assert event_address(3, 3, base, length) is None

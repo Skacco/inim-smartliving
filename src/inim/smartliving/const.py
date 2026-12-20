@@ -120,6 +120,9 @@ class Model:
     scenario_record_size: int
     verified: bool          # read on a real panel of this model
     events: bool = False    # event log read on a real panel of this model
+    # records in the event log ring (SmartLeague lists 1000 on a full log);
+    # None: not known, the read stops at the start of the ring
+    event_capacity: int | None = None
     # where the configuration memory starts (bank 0, and bank 1 for the
     # name tables pointed to from 0x4014): 0x010000 on the 1050, 0xFF0000
     # on the 10100
@@ -168,6 +171,7 @@ MODELS: Final[dict[str, Model]] = {
         name="SmartLiving 1050", areas=10, zones=50, scenarios=30, physical_terminals=130,
         area_names=0x010000, zone_names=0x0100A0, scenario_names=0x011450,
         terminal_table=0x78FD, terminal_records=0x57D4, zone_records=0x5450, events=True,
+        event_capacity=1000,
         scenario_records=0x73D8, scenario_record_size=8,
         verified=True,
     ),
@@ -177,6 +181,7 @@ MODELS: Final[dict[str, Model]] = {
         terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
         verified=False, config_base=0xFF0000, double_zones=True, extras=True,
+        event_capacity=1000,
     ),
     "515": Model(
         name="SmartLiving 515", areas=10, zones=20, scenarios=30, physical_terminals=70,
