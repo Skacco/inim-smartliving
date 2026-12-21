@@ -149,7 +149,7 @@ async def test_firmware_5_names_at_0xff0000():
     fake.memory[(1, 0xFF8C40)] = _names(["TAST. INGRESSO"])
     fake.memory[(0, 0x020459)] = b"\x01"
     fake.memory[(0, 0x02075A)] = (215).to_bytes(2, "little")
-    fake.memory[(0, 0xFF7740)] = bytes([1, 0, 0x64])
+    fake.memory[(0, 0xFF7740)] = bytes([1, 0, 0x64]) + bytes(192)
     fake.memory[(0, 0x000D0A)] = bytes([0b00000001, 0])
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:

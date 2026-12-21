@@ -113,3 +113,15 @@ def test_read_radio_only_radio_expansions():
     reads.clear()
     asyncio.run(c.read_radio())
     assert (1, 0x032000) not in reads and (0, 0x032000) not in reads
+
+
+def test_thermostat_program_block():
+    from inim.smartliving import extras
+    block = bytearray(extras.THERMOSTAT_PROGRAM_SIZE)
+    block[0], block[1], block[2] = 3, 1, 100          # weekly, summer, 20.0 °C
+    block[3 + 7] = 110                                 # daily 07:00 -> 21.0
+    block[27 + 7 * 7 + 2] = 120                        # weekly: Wednesday 07:00 -> 22.0
+    assert extras.setpoint(block[2]) == 20.0
+    assert extras.program_daily(bytes(block))[7] == 21.0
+    assert extras.program_weekly(bytes(block))[2][7] == 22.0
+    assert len(extras.program_weekly(bytes(block))) == 7
