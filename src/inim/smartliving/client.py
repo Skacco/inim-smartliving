@@ -423,6 +423,30 @@ class Client:
             raise ValueError(f"thermostat season {season} unknown")
         await self._write_thermostat(keypad, extras.THERMOSTAT_SEASON_INDEX, season)
 
+    async def set_thermostat_daily(self, keypad: int, temperatures) -> None:
+        """The daily program: 24 set points from 00:00."""
+        await self._write_thermostat_points(
+            keypad, [(extras.daily_index(h), t) for h, t in enumerate(_hours(temperatures))])
+
+    async def set_thermostat_weekly_day(self, keypad: int, day: int, temperatures) -> None:
+        """One day (0 = Monday) of the weekly program: 24 set points from 00:00."""
+        await self._write_thermostat_points(
+            keypad, [(extras.weekly_index(day, h), t) for h, t in enumerate(_hours(temperatures))])
+
+    async def _write_thermostat_points(self, keypad: int, points) -> None:
+        """Set points of a program, one byte at a time; only those that change."""
+        model = self._extras_model()
+        if model is None or not self.supports_thermostats:
+            raise SmartLivingCommandError("thermostat writes not supported on this panel")
+        program_bank, program_offset = self._layout()["thermostat"]
+        base = model.config_base + program_offset + (keypad - 1) * extras.THERMOSTAT_PROGRAM_SIZE
+        block = await self._protocol.read(program_bank, base, extras.THERMOSTAT_PROGRAM_SIZE)
+        for index, temperature in points:
+            value = extras.setpoint_byte(float(temperature))
+            if index < len(block) and block[index] == value:
+                continue
+            await self._write_thermostat(keypad, index, value)
+
     async def _write_thermostat(self, keypad: int, index: int, value: int) -> None:
         """One byte of a keypad's thermostat block, as SmartLeague and the Inim
         Home app write it (configuration memory at its read address with 0xFD
@@ -637,3 +661,10 @@ class Client:
         if output is None:
             raise ValueError(f"output {output_id} is not programmed")
         await self._command(OUTPUT_ADDRESS, output_payload(pin, output.physical_index, on))
+
+
+def _hours(temperatures) -> list:
+    points = list(temperatures)
+    if len(points) != 24:
+        raise ValueError(f"24 set points needed, got {len(points)}")
+    return points

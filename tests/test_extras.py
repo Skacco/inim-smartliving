@@ -120,8 +120,11 @@ def test_thermostat_program_block():
     block = bytearray(extras.THERMOSTAT_PROGRAM_SIZE)
     block[0], block[1], block[2] = 3, 1, 100          # weekly, summer, 20.0 °C
     block[3 + 7] = 110                                 # daily 07:00 -> 21.0
-    block[27 + 7 * 7 + 2] = 120                        # weekly: Wednesday 07:00 -> 22.0
+    block[27 + 7 * 7 + 3] = 120                        # weekly: Wednesday 07:00 -> 22.0 (Sunday = 0)
+    block[27 + 7 * 7 + 0] = 130                        # Sunday 07:00 -> 23.0
     assert extras.setpoint(block[2]) == 20.0
     assert extras.program_daily(bytes(block))[7] == 21.0
     assert extras.program_weekly(bytes(block))[2][7] == 22.0
+    assert extras.program_weekly(bytes(block))[6][7] == 23.0
     assert len(extras.program_weekly(bytes(block))) == 7
+    assert extras.weekly_index(0, 0) == 28 and extras.weekly_index(6, 0) == 27

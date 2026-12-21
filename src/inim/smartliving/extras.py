@@ -144,11 +144,27 @@ def program_daily(block: bytes) -> tuple[float | None, ...]:
     return tuple(setpoint(b) for b in block[3:27])
 
 
+def weekly_index(day: int, hour: int) -> int:
+    """Block byte of the weekly program for `day` (0 = Monday, as Home
+    Assistant and the Prime) at `hour`: SmartLeague keeps the days from
+    Sunday (rbTermo_PRG_Domenica = 0 ... Sabato = 6), hour by hour:
+    27 + hour * 7 + day (ScriviPRGTermostato)."""
+    if not (0 <= day <= 6 and 0 <= hour <= 23):
+        raise ValueError(f"day {day} / hour {hour} out of range")
+    return 27 + hour * 7 + (day + 1) % 7
+
+
+def daily_index(hour: int) -> int:
+    """Block byte of the daily program at `hour`."""
+    if not 0 <= hour <= 23:
+        raise ValueError(f"hour {hour} out of range")
+    return 3 + hour
+
+
 def program_weekly(block: bytes) -> tuple[tuple[float | None, ...], ...]:
-    """The weekly program, 7 days x 24 hours: byte 27 + hour * 7 + day
-    (SmartLeague's ScriviPRGTermostato; day 0 assumed Monday, as the Prime)."""
+    """The weekly program, 7 days (Monday first) x 24 hours."""
     return tuple(
-        tuple(setpoint(block[27 + hour * 7 + day]) if len(block) > 27 + hour * 7 + day else None
+        tuple(setpoint(block[weekly_index(day, hour)]) if len(block) > weekly_index(day, hour) else None
               for hour in range(24))
         for day in range(7)
     )
