@@ -365,6 +365,30 @@ class Client:
             for t in range(1, count + 1)
         }
 
+    async def set_timer_enabled(self, timer: int, enabled: bool) -> None:
+        """Enable or disable a timer (1-based): its bit in the user timer
+        mask ("eep_user_timer_enable", the one read_timers reads), written
+        with the configuration-memory write of the thermostats and read back.
+        SmartLeague and the app do not write it: the keypad does."""
+        model = self._extras_model()
+        layout = self._layout()
+        if model is None or model.config_base != 0xFF0000:
+            raise SmartLivingCommandError("timer enable not supported on this panel")
+        count, _, enabled_offset = layout["timers"]
+        if not 1 <= timer <= count:
+            raise ValueError(f"timer {timer} out of range")
+        address = model.config_base + enabled_offset + (timer - 1) // 8
+        bit = 1 << ((timer - 1) % 8)
+        current = (await self._protocol.read(BANK_MAIN, address, 1))[0]
+        new = current | bit if enabled else current & ~bit
+        if new == current:
+            return
+        await self._protocol.write_memory(BANK_MAIN, address, bytes([new]))
+        back = await self._protocol.read(BANK_MAIN, address, 1)
+        if not back or back[0] != new:
+            raise SmartLivingCommandError(
+                f"timer enable write {address:06x}: read back {back[0] if back else None}, expected {new}")
+
     async def read_thermostats(self) -> dict[int, extras.Thermostat]:
         """{keypad: Thermostat} for the keypads with a thermostat."""
         model = self._extras_model()

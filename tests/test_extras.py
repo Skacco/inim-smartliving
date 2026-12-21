@@ -128,3 +128,27 @@ def test_thermostat_program_block():
     assert extras.program_weekly(bytes(block))[6][7] == 23.0
     assert len(extras.program_weekly(bytes(block))) == 7
     assert extras.weekly_index(0, 0) == 28 and extras.weekly_index(6, 0) == 27
+
+
+def test_timer_enable_writes_one_bit_and_reads_back():
+    import asyncio
+    from types import SimpleNamespace
+    from inim.smartliving.client import Client
+
+    class P:
+        def __init__(self):
+            self.mem = {0xFFF6A9 + 1: 0b0000_0001}
+            self.writes = []
+        async def read(self, bank, address, length):
+            return bytes([self.mem.get(address, 0)])
+        async def write_memory(self, bank, address, payload):
+            self.writes.append((bank, address, payload))
+            self.mem[address] = payload[0]
+
+    c = Client.__new__(Client)
+    c._protocol = P()
+    c._model = SimpleNamespace(config_base=0xFF0000, tables_5x=False, names_base_5x=None, name="SmartLiving 10100")
+    asyncio.run(c.set_timer_enabled(10, True))        # timer 10: byte +1, bit 1
+    assert c._protocol.writes == [(0, 0xFFF6AA, bytes([0b0000_0011]))]
+    asyncio.run(c.set_timer_enabled(10, True))        # already on: nothing written
+    assert len(c._protocol.writes) == 1
