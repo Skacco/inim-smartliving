@@ -393,26 +393,55 @@ class Client:
                 keypad, names.get(keypad, f"Tastiera {keypad}"), temperature,
                 extras.setpoint(program[2]) if len(program) > 2 else None,
                 program[0] if program else 0,
+                program[1] if len(program) > 1 else None,
             )
         return result
 
-    async def set_thermostat_setpoint(self, keypad: int, temperature: float) -> None:
-        """Set the manual setpoint of a keypad's thermostat (keypad 1-based).
+    @property
+    def thermostat_write_verified(self) -> bool:
+        """Thermostat writes checked on a real panel of this kind (10100 6.x);
+        elsewhere they follow SmartLeague (same block, same 0xFD write) and
+        every write is read back."""
+        layout = self._layout()
+        return bool(layout and layout.get("verified") and not self._model.tables_5x)
 
-        As the Inim Home app does it: one byte at offset 2 of the keypad's
-        program block. Verified on a 10100 6.07; refused on firmware 5.x,
-        where the write address is not known.
-        """
+    async def set_thermostat_setpoint(self, keypad: int, temperature: float) -> None:
+        """Set the manual setpoint of a keypad's thermostat (keypad 1-based)."""
+        await self._write_thermostat(
+            keypad, extras.THERMOSTAT_SETPOINT_INDEX, extras.setpoint_byte(temperature))
+
+    async def set_thermostat_mode(self, keypad: int, mode: int) -> None:
+        """Mode: 0 off, 1 manual, 2 daily, 3 weekly, 4 antifreeze."""
+        if mode not in extras.THERMOSTAT_MODES:
+            raise ValueError(f"thermostat mode {mode} unknown")
+        await self._write_thermostat(keypad, extras.THERMOSTAT_MODE_INDEX, mode)
+
+    async def set_thermostat_season(self, keypad: int, season: int) -> None:
+        """Season: 0 winter, 1 summer."""
+        if season not in extras.THERMOSTAT_SEASONS:
+            raise ValueError(f"thermostat season {season} unknown")
+        await self._write_thermostat(keypad, extras.THERMOSTAT_SEASON_INDEX, season)
+
+    async def _write_thermostat(self, keypad: int, index: int, value: int) -> None:
+        """One byte of a keypad's thermostat block, as SmartLeague and the Inim
+        Home app write it (configuration memory at its read address with 0xFD
+        for 0xFF: seen in the app on a 10100 6.07, the same 253 in
+        SmartLeague's ScriviPRGTermostato on 5.x and 6.x), then read back."""
         model = self._extras_model()
         layout = self._layout()
-        if model is None or not (layout and layout["verified"]) or model.config_base != 0xFF0000:
-            raise SmartLivingCommandError("thermostat setpoint not supported on this firmware yet")
+        if model is None or not self.supports_thermostats or model.config_base != 0xFF0000:
+            raise SmartLivingCommandError("thermostat writes not supported on this panel")
         if not 1 <= keypad <= extras.KEYPADS:
             raise ValueError(f"keypad {keypad} out of range")
-        bank = keypad - 1
-        address = (model.config_base + extras.THERMOSTAT_PROGRAM_OFFSET
-                   + bank * extras.THERMOSTAT_PROGRAM_SIZE + extras.THERMOSTAT_SETPOINT_INDEX)
-        await self._protocol.write_memory(BANK_NAMES, address, bytes([extras.setpoint_byte(temperature)]))
+        program_bank, program_offset = layout["thermostat"]
+        address = (model.config_base + program_offset
+                   + (keypad - 1) * extras.THERMOSTAT_PROGRAM_SIZE + index)
+        await self._protocol.write_memory(program_bank, address, bytes([value]))
+        back = await self._protocol.read(program_bank, address, 1)
+        if not back or back[0] != value:
+            raise SmartLivingCommandError(
+                f"thermostat write {program_bank:02x}:{address:06x}: read back "
+                f"{back[0] if back else None}, expected {value}")
 
     async def read_radio(self) -> dict[int, extras.RadioStatus]:
         """{zone: RadioStatus} for the zones on radio receivers (expansions)."""

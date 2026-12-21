@@ -57,7 +57,13 @@ THERMOSTAT_FLAG_ADDRESS = 0x020459  # non-zero on keypads with a thermostat
 THERMOSTAT_TEMP_ADDRESS = 0x02075A  # 2 bytes LE, tenths of °C
 THERMOSTAT_PROGRAM_OFFSET = 0x8400  # bank 1, 195 bytes per keypad
 THERMOSTAT_PROGRAM_SIZE = 195
+# the program block ("termostato" in SmartLeague, same on 5.x and 6.x):
+# mode, season, manual setpoint, 24 daily hours, 24 x 7 weekly hours
+THERMOSTAT_MODE_INDEX = 0      # 0 off, 1 manual, 2 daily, 3 weekly, 4 antifreeze
+THERMOSTAT_SEASON_INDEX = 1    # 0 winter, 1 summer
 THERMOSTAT_SETPOINT_INDEX = 2  # manual setpoint byte in the program block
+THERMOSTAT_MODES = {0: "off", 1: "manual", 2: "daily", 3: "weekly", 4: "antifreeze"}
+THERMOSTAT_SEASONS = {0: "winter", 1: "summer"}
 
 # per expansion (bank = expansion - 1), 5 terminals each
 RADIO_FIELD_ADDRESS = 0x03040D      # 1 byte per terminal: 0x20 + field (0-7)
@@ -93,7 +99,8 @@ class Thermostat:
     name: str           # the keypad's name
     temperature: float | None
     manual_setpoint: float | None
-    mode: int           # raw byte (1 seen as "Manuale" in SmartLeague)
+    mode: int           # THERMOSTAT_MODES (raw byte)
+    season: int | None = None  # THERMOSTAT_SEASONS (raw byte)
 
 
 @dataclass(frozen=True)

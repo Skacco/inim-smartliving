@@ -3,7 +3,7 @@ name = "inim-smartliving"
 description = "Python library for INIM SmartLiving alarm panels (local SmartLAN protocol)"
 readme = "README.md"
 requires-python = ">=3.13"
-version = "0.3.8"
+version = "0.3.9"
 license = { text = "GPLv3" }
 authors = [
     { name = "Skacco" }
