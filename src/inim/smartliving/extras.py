@@ -101,6 +101,7 @@ class Thermostat:
     manual_setpoint: float | None
     mode: int           # THERMOSTAT_MODES (raw byte)
     season: int | None = None  # THERMOSTAT_SEASONS (raw byte)
+    program: bytes = b""       # the whole block (THERMOSTAT_PROGRAM_SIZE bytes)
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,21 @@ def setpoint_byte(temperature: float) -> int:
     if not SETPOINT_MIN <= temperature <= SETPOINT_MAX:
         raise ValueError(f"setpoint {temperature} outside {SETPOINT_MIN}-{SETPOINT_MAX} °C")
     return round((temperature - 10) * 10)
+
+
+def program_daily(block: bytes) -> tuple[float | None, ...]:
+    """The daily program: 24 set points from 00:00 (block bytes 3-26)."""
+    return tuple(setpoint(b) for b in block[3:27])
+
+
+def program_weekly(block: bytes) -> tuple[tuple[float | None, ...], ...]:
+    """The weekly program, 7 days x 24 hours: byte 27 + hour * 7 + day
+    (SmartLeague's ScriviPRGTermostato; day 0 assumed Monday, as the Prime)."""
+    return tuple(
+        tuple(setpoint(block[27 + hour * 7 + day]) if len(block) > 27 + hour * 7 + day else None
+              for hour in range(24))
+        for day in range(7)
+    )
 
 
 def parse_temperature(raw: bytes) -> float | None:

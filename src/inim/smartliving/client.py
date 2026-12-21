@@ -387,13 +387,14 @@ class Client:
             program = await self._protocol.read(
                 program_bank,
                 model.config_base + program_offset + bank * extras.THERMOSTAT_PROGRAM_SIZE,
-                3,
+                extras.THERMOSTAT_PROGRAM_SIZE,
             )
             result[keypad] = extras.Thermostat(
                 keypad, names.get(keypad, f"Tastiera {keypad}"), temperature,
                 extras.setpoint(program[2]) if len(program) > 2 else None,
                 program[0] if program else 0,
                 program[1] if len(program) > 1 else None,
+                bytes(program),
             )
         return result
 
