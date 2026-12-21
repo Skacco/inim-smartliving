@@ -59,6 +59,8 @@ THERMOSTAT_PROGRAM_OFFSET = 0x8400  # bank 1, 195 bytes per keypad
 THERMOSTAT_PROGRAM_SIZE = 195
 # the program block ("termostato" in SmartLeague, same on 5.x and 6.x):
 # mode, season, manual setpoint, 24 daily hours, 24 x 7 weekly hours
+# mode and season writes seen in the Inim Home app on a 10100 6.07 (keypad 1:
+# 01:FD8400 = 2, 0, 1; 01:FD8401 = 1, 0), as SmartLeague's block says
 THERMOSTAT_MODE_INDEX = 0      # 0 off, 1 manual, 2 daily, 3 weekly, 4 antifreeze
 THERMOSTAT_SEASON_INDEX = 1    # 0 winter, 1 summer
 THERMOSTAT_SETPOINT_INDEX = 2  # manual setpoint byte in the program block
