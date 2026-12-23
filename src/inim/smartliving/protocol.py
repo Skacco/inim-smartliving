@@ -89,6 +89,7 @@ def write_request(address: int, payload: bytes) -> bytes:
 # read 01:FF8649, write 01:FD864B). Only the addresses listed here can be
 # written, one byte each: a wrong write changes the panel's programming.
 MEMORY_WRITE_OFFSET: Final[int] = 0x020000
+WRITE_TYPED: Final[int] = 0x11   # SmartLAN/SI: a write to memory type + 1
 
 
 def eeprom_write_request(bank: int, address: int, payload: bytes) -> bytes:
@@ -96,8 +97,10 @@ def eeprom_write_request(bank: int, address: int, payload: bytes) -> bytes:
     (top byte 0xFF): SmartLeague writes timers and the code enable mask with
     memory type 255 at the address it reads them from (ScriviTimer_600,
     ScriviUserCodeEnabled; smartliving.dll puts the type in the third byte).
-    One byte at a time."""
-    if address >> 16 != 0xFF:
+    Through a SmartLAN/SI the read address is 0x01xxxx and so is the write
+    (transfer.dll, write_w: type 255 becomes 1 in both directions; its reads
+    are the ones captured on a real 1050 6.08). One byte at a time."""
+    if address >> 16 not in (0xFF, 0x01):
         raise ValueError(f"{address:#x} is not in the configuration memory")
     if len(payload) != 1:
         raise ValueError("one byte at a time")
@@ -106,12 +109,18 @@ def eeprom_write_request(bank: int, address: int, payload: bytes) -> bytes:
 
 
 def memory_write_request(bank: int, address: int, payload: bytes) -> bytes:
-    """Write header + payload for configuration memory (`address` as read)."""
-    if address >> 16 != 0xFF:
+    """Write header + payload for configuration memory (`address` as read).
+
+    Through a SmartLAN/SI (read at 0x01xxxx) transfer.dll sends SmartLeague's
+    type 0xFD as operation 0x11 with type 0xFC."""
+    if address >> 16 not in (0xFF, 0x01):
         raise ValueError(f"{address:#x} is not in the configuration memory")
     if not 1 <= len(payload) <= 1:
         raise ValueError("one byte at a time")
-    header = bytes([WRITE, bank]) + (address - MEMORY_WRITE_OFFSET).to_bytes(3, "big") + bytes([0x00, len(payload)])
+    if address >> 16 == 0x01:
+        header = bytes([WRITE_TYPED, bank, 0xFC]) + (address & 0xFFFF).to_bytes(2, "big") + bytes([0x00, len(payload)])
+    else:
+        header = bytes([WRITE, bank]) + (address - MEMORY_WRITE_OFFSET).to_bytes(3, "big") + bytes([0x00, len(payload)])
     return header + bytes([checksum(header)]) + payload
 
 

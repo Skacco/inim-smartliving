@@ -329,3 +329,12 @@ def test_timer_program_one_slot():
         assert timer_day_bytes([("07:30", "08:15")], TIMER_FORMATS[size]) == raw[:4]
         with pytest.raises(ValueError):
             timer_day_bytes([("07:30", "08:15"), ("09:00", "10:00")], TIMER_FORMATS[size])
+
+
+def test_writes_through_a_smartlan_si_as_transfer_dll():
+    """write_w: type 255 -> operation 1, type 1; type 253 -> operation 0x11, type 0xFC."""
+    from inim.smartliving.protocol import eeprom_write_request, memory_write_request, read_request
+    assert eeprom_write_request(0, 0x01F425, b"\x03") == bytes.fromhex("010001f42500011c03")
+    # the same bank, type and address as the read
+    assert eeprom_write_request(0, 0x01F425, b"\x03")[1:7] == read_request(0, 0x01F425, 1)[1:7]
+    assert memory_write_request(1, 0x01B525, b"\x6e") == bytes.fromhex("1101fcb5250001e96e")

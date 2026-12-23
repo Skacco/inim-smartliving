@@ -413,7 +413,7 @@ class Client:
     def _writable(self, feature: str) -> dict:
         layout = self._layout()
         model = self._model
-        if layout is None or feature not in layout or model is None or model.config_base != 0xFF0000:
+        if layout is None or feature not in layout or model is None:
             raise SmartLivingCommandError(f"{feature} not supported on this panel")
         return layout
 
@@ -649,7 +649,7 @@ class Client:
         SmartLeague's ScriviPRGTermostato on 5.x and 6.x), then read back."""
         model = self._extras_model()
         layout = self._layout()
-        if model is None or not self.supports_thermostats or model.config_base != 0xFF0000:
+        if model is None or not self.supports_thermostats:
             raise SmartLivingCommandError("thermostat writes not supported on this panel")
         if not 1 <= keypad <= extras.KEYPADS:
             raise ValueError(f"keypad {keypad} out of range")
