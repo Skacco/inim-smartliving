@@ -439,19 +439,15 @@ class Client:
         return {"code": extras.CODE_NAMES_OFFSET, "key": extras.KEY_NAMES_OFFSET}[kind]
 
     async def read_codes(self) -> dict[int, extras.Code]:
-        """{code: Code}: name, enabled, areas, timer. PINs are not read."""
+        """{code: Code}: name, enabled. PINs are not read."""
         layout = self._layout()
         model = self._model
         if not layout or "codes" not in layout or model is None:
             return {}
-        count, size, offset, enable_offset = layout["codes"]
+        count, enable_offset = layout["codes"]
         names = await self._names_of("code", self._names_offset("code"), count)
         enabled = extras.bits(await self._config(enable_offset, (count + 7) // 8))
-        raw = await self._config_chunks(offset, count * size)
-        return {
-            c: extras.parse_code(c, names.get(c, ""), raw[(c - 1) * size:c * size], c in enabled, model.areas)
-            for c in range(1, count + 1) if len(raw) >= c * size
-        }
+        return {c: extras.Code(c, names.get(c, ""), c in enabled) for c in range(1, count + 1)}
 
     async def read_keys(self) -> dict[int, extras.Key]:
         """{key: Key}: name, enabled, programmed, areas, timer."""
@@ -523,15 +519,24 @@ class Client:
         return bytes(data)
 
     async def read_zone_values(self) -> dict[int, float]:
-        """{zone: line value %} of the zones on the panel's own terminals and
-        on expansions (SmartLeague LeggiValoreSoglia)."""
+        """{zone: line value %} of the zones on the panel's own terminals, on
+        expansions and on keypads (SmartLeague LeggiValoreSoglia). Missing
+        expansions and keypads are not read, as SmartLeague does."""
         config = self._configuration
-        if config is None or self._layout() is None:
+        layout = self._layout()
+        model = self._model
+        if config is None or layout is None or model is None:
             return {}
         result: dict[int, float] = {}
         onboard = await self._protocol.read(
             BANK_MAIN, extras.ZONE_VALUES_ADDRESS, 2 * extras.CENTRAL_TERMINALS)
-        pages: dict[int, bytes | None] = {}
+        # {10100: 15, 1050: 10} keypads at the end of the terminal table
+        first_keypad = model.physical_terminals - extras.KEYPAD_TERMINALS * (15 if model.zones == 100 else 10)
+        missing = {}
+        for kind in ("expansion", "keypad"):
+            address, size = layout["missing"][kind]
+            missing[kind] = extras.bits(await self._protocol.read(BANK_MAIN, address, size))
+        pages: dict[tuple[str, int], bytes | None] = {}
         for zone_id, zone in config.zones.items():
             index = zone.physical_index
             if zone.double_of is not None or index < 0:
@@ -539,14 +544,20 @@ class Client:
             if index < extras.CENTRAL_TERMINALS:
                 result[zone_id] = extras.line_value(onboard[2 * index:2 * index + 2])
                 continue
-            bank, slot = divmod(index - extras.CENTRAL_TERMINALS, extras.EXPANSION_TERMINALS)
-            if bank not in pages:
+            if index < first_keypad:
+                kind, address, per_device = "expansion", extras.EXPANSION_VALUES_ADDRESS, extras.EXPANSION_TERMINALS
+                bank, slot = divmod(index - extras.CENTRAL_TERMINALS, per_device)
+            else:
+                kind, address, per_device = "keypad", extras.KEYPAD_VALUES_ADDRESS, extras.KEYPAD_TERMINALS
+                bank, slot = divmod(index - first_keypad, per_device)
+            if bank + 1 in missing[kind]:
+                continue
+            if (kind, bank) not in pages:
                 try:
-                    pages[bank] = await self._protocol.read(
-                        bank, extras.EXPANSION_VALUES_ADDRESS, 2 * extras.EXPANSION_TERMINALS)
+                    pages[kind, bank] = await self._protocol.read(bank, address, 2 * per_device)
                 except (SmartLivingError, ValueError):
-                    pages[bank] = None
-            page = pages[bank]
+                    pages[kind, bank] = None
+            page = pages[kind, bank]
             if page is not None and len(page) >= 2 * slot + 2:
                 result[zone_id] = extras.line_value(page[2 * slot:2 * slot + 2])
         return result

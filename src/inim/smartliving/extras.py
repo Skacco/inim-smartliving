@@ -35,8 +35,8 @@ _TAMPER_6 = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A,
 _MISSING_5 = {"reader": (0x0D00, 4), "expansion": (0x0D04, 6), "keypad": (0x0D0A, 2), "siren": (0x0D0C, 2)}
 _TAMPER_5 = {"reader": (0x0D18, 4), "expansion": (0x0D12, 6), "keypad": (0x0D26, 2), "siren": (0x0D2C, 2)}
 # Also from the same maps and from SmartLeague's InizializzaVariabili_6 /
-# _51 (record sizes) and LeggiCodici51, LeggiChiavi20, LeggiTimer_600,
-# LeggiModiInserimento20: codes (count, record size, "eep_prg_codici",
+# _51 (record sizes) and LeggiUserCodeEnabled, LeggiChiavi20, LeggiTimer_600,
+# LeggiModiInserimento20: codes (count,
 # "eep_user_code_enable"), keys (count, record size, "eep_prg_chiavi",
 # "eep_chiavi_abilitate", "eep_chiavi_programmate"), timer programs
 # ("eep_prg_timers", record size); offsets from the configuration base.
@@ -45,19 +45,19 @@ LAYOUTS = {
     ("SmartLiving 10100", 6): dict(
         timers=(20, 0x0E32, 0xF6A9), names="fixed", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=True,
-        codes=(100, 65, 0xA731, 0xF69C), keys=(150, 12, 0xC117, 0xF647, 0xCF18),
+        codes=(100, 0xF69C), keys=(150, 12, 0xC117, 0xF647, 0xCF18),
         timer_program=(0x9583, 178),
     ),
     ("SmartLiving 1050", 6): dict(
         timers=(10, 0x0DA4, 0xF42C), names="pointers", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
-        codes=(50, 59, 0x632C, 0xF425), keys=(100, 12, 0x6F28, 0xF3EB, 0x78A6),
+        codes=(50, 0xF425), keys=(100, 12, 0x6F28, 0xF3EB, 0x78A6),
         timer_program=(0x5A32, 178),
     ),
     ("SmartLiving 1050", 5): dict(
         timers=(10, 0x0D9E, 0xD22C), names="pointers", thermostat=(0, 0x7740),
         missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        codes=(50, 59, 0x53E2, 0xD225), keys=(100, 12, 0x5FDE, 0xD1EB, 0x695C),
+        codes=(50, 0xD225), keys=(100, 12, 0x5FDE, 0xD1EB, 0x695C),
         timer_program=(0x4AFC, 176),
     ),
 }
@@ -114,12 +114,13 @@ class Timer:
 
 @dataclass(frozen=True)
 class Code:
-    """A user code (its PIN is never read)."""
+    """A user code (its PIN is never read). Areas and timer are not here: on
+    firmware 5.1 and 6.0 SmartLeague reads the code records from another
+    memory (LeggiCodici51: "exf_prg_codici", type 254), whose address on 6.0
+    is not known."""
     code_id: int        # 1-based
     name: str
     enabled: bool
-    areas: frozenset[int]
-    timer: int | None   # timer that enables it (1-based), None: none
 
 
 @dataclass(frozen=True)
@@ -188,12 +189,6 @@ def area_mask(raw: bytes, areas: int) -> frozenset[int]:
 
 def _timer_ref(value: int) -> int | None:
     return value if 1 <= value <= TIMERS else None
-
-
-def parse_code(code_id: int, name: str, raw: bytes, enabled: bool, areas: int) -> Code:
-    """59/65-byte code record: areas u16, menus u16, 12 function keys and 10
-    generic keys (2 bytes each), options, timer, output masks, user type."""
-    return Code(code_id, name, enabled, area_mask(raw, areas), _timer_ref(raw[49]))
 
 
 def parse_key(key_id: int, name: str, raw: bytes, enabled: bool, programmed: bool, areas: int) -> Key:
@@ -276,9 +271,14 @@ def timer_exceptions_bytes(items: list[TimerException]) -> bytes:
 # Line value of a terminal (SmartLeague LeggiValoreSoglia): int16 LE / 100,
 # shown as 100 when negative. Panel terminals at 0x0CD4 + 2 * physical
 # index (bank 0); expansion terminals in the expansion's page at
-# 0x030416 + 2 * terminal (bank = expansion index).
+# 0x030416 + 2 * terminal (bank = expansion index), keypad terminals in the
+# keypad's page at 0x0204C4 + 2 * terminal (bank = keypad index). Physical
+# order: panel, expansions (5 each), keypads (2 each), as term_cent, term_exp
+# and term_tast in the maps.
 ZONE_VALUES_ADDRESS = 0x000CD4
 EXPANSION_VALUES_ADDRESS = 0x030416
+KEYPAD_VALUES_ADDRESS = 0x0204C4
+KEYPAD_TERMINALS = 2
 
 
 def line_value(raw: bytes) -> float:

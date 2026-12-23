@@ -171,7 +171,8 @@ def _fake_client(mem, model_name="SmartLiving 1050", areas=10):
     c = Client.__new__(Client)
     c._protocol = P()
     c._model = SimpleNamespace(
-        config_base=0xFF0000, tables_5x=False, names_base_5x=None, name=model_name, areas=areas)
+        config_base=0xFF0000, tables_5x=False, names_base_5x=None, name=model_name, areas=areas,
+        zones=50, physical_terminals=130)
     c._configuration = None
     return c
 
@@ -188,9 +189,6 @@ def test_codes_and_keys_1050_6x():
     _put(mem, 0, 0x4014, bytes.fromhex("0000a000e006000a400be00b200d6013501430160017") + bytes(6))
     _put(mem, 1, 0xFF06E0, b"MARIO".ljust(16) + b"ANNA".ljust(16))
     _put(mem, 1, 0xFF0D20, b"CHIAVE ROSSA".ljust(16))
-    code1 = bytes([0b101, 0, 0, 0]) + bytes(44) + bytes([0, 3]) + bytes(9)      # areas 1,3; timer 3
-    code2 = bytes([0b10, 0]) + bytes(57)
-    _put(mem, 0, 0xFF632C, code1 + code2)
     _put(mem, 0, 0xFFF425, bytes([0b01]))          # code 1 enabled
     _put(mem, 0, 0xFF6F28, bytes([0x03, 0x00]) + bytes(9) + bytes([0]))
     _put(mem, 0, 0xFFF3EB, bytes([0b01]))
@@ -199,8 +197,8 @@ def test_codes_and_keys_1050_6x():
     codes = asyncio.run(c.read_codes())
     keys = asyncio.run(c.read_keys())
     assert len(codes) == 50 and len(keys) == 100
-    assert codes[1].name == "MARIO" and codes[1].enabled and codes[1].areas == {1, 3} and codes[1].timer == 3
-    assert codes[2].name == "ANNA" and not codes[2].enabled and codes[2].areas == {2} and codes[2].timer is None
+    assert codes[1].name == "MARIO" and codes[1].enabled
+    assert codes[2].name == "ANNA" and not codes[2].enabled
     assert keys[1].name == "CHIAVE ROSSA" and keys[1].enabled and keys[1].programmed and keys[1].areas == {1, 2}
     assert not keys[2].programmed
     assert c._protocol.writes == []
@@ -257,11 +255,14 @@ def test_zone_values_panel_and_expansion():
     mem = {}
     _put(mem, 0, 0x000CD4 + 2 * 3, (1234).to_bytes(2, "little"))
     _put(mem, 1, 0x030416 + 2 * 2, (5000).to_bytes(2, "little"))
+    _put(mem, 1, 0x0204C4 + 2, (700).to_bytes(2, "little"))     # keypad 2, terminal 2
+    _put(mem, 0, 0x0D06, bytes([0b100]))                         # expansion 3 missing
     c = _fake_client(mem)
     c._configuration = SimpleNamespace(zones={
         1: Zone(1, "A", 3), 2: Zone(2, "B", 10 + 5 + 2), 3: Zone(3, "C", -1),
+        4: Zone(4, "D", 110 + 2 + 1), 5: Zone(5, "E", 10 + 10),
     })
-    assert asyncio.run(c.read_zone_values()) == {1: 12.34, 2: 50.0}
+    assert asyncio.run(c.read_zone_values()) == {1: 12.34, 2: 50.0, 4: 7.0}
 
 
 def test_timer_exceptions_write():
@@ -274,3 +275,14 @@ def test_timer_exceptions_write():
     assert [mem.get((0, base + i), 0) for i in range(9)] == [11, 24, 0, 6, 9, 0, 0xFF, 0xFF, 0xFF]
     p = asyncio.run(c.read_timer_programs())[2]
     assert p.exceptions == (TimerException((12, 24), (1, 6), "09:00", None),)
+
+
+def test_keys_and_timer_of_a_real_1050_511():
+    """Records read on a real 1050 firmware 5.11."""
+    from inim.smartliving.extras import LAYOUTS, parse_key, parse_timer_program
+    key = parse_key(1, "", bytes.fromhex("0100010001010200051c8400"), True, True, 10)
+    assert key.areas == {1} and key.timer is None
+    size = LAYOUTS["SmartLiving 1050", 5]["timer_program"][1]
+    raw = (bytes.fromhex("ffff06ffffff00ff") * 7).ljust(size, b"\xff")
+    p = parse_timer_program(1, raw, 10)
+    assert p.days[0] == ((None, "06:00"), (None, None)) and p.exceptions == () and p.areas is None
