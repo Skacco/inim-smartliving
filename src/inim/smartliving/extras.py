@@ -25,8 +25,12 @@ TIMERS_ENABLED_OFFSET = 0xF6A9      # 3 bytes, bit = timer - 1
 CODE_NAMES_OFFSET = 0x0D70
 KEY_NAMES_OFFSET = 0x1900
 # name pointers (k_sw_str_*), 2 bytes each, from 0x4014
-NAME_POINTER = {"code": 0x4018, "key": 0x4020, "reader": 0x401A, "keypad": 0x401C, "expansion": 0x401E, "timer": 0x4026, "siren": 0x402E}
+NAME_POINTER = {"code": 0x4018, "key": 0x4020, "reader": 0x401A, "keypad": 0x401C, "expansion": 0x401E, "timer": 0x4026, "siren": 0x402E,
+                "phone": 0x4022}
 NAME_POINTERS_END = 0x4030
+PROGRAM_NAMES_POINTER = 0x4038       # programmable events, 6.0 only
+PHONE_NAMES_OFFSET = 0x2260          # 10100 6.x, bank 1, as the others
+PROGRAM_NAMES_OFFSET = 0x27F0
 
 # per keypad (bank = keypad - 1)
 THERMOSTAT_FLAG_ADDRESS = 0x020459  # non-zero on keypads with a thermostat

@@ -65,6 +65,7 @@ class Event:
     scenario: int | None            # 1-based, for scenario events
     user: int | None                # code or key number, for arm/disarm events
     raw: bytes
+    name: str | None = None         # Italian, as SmartLeague; from the panel's firmware
 
 
 @dataclass(frozen=True)

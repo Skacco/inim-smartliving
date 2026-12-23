@@ -13,6 +13,8 @@ from .const import (
 )
 from datetime import datetime, timedelta
 
+from .programming import event_name
+from .programming_maps import EVENT_TYPES as EVENT_NAMES
 from .models import AreaState, AreaStatus, Event, PanelInfo, Scenario, ZoneState, ZoneStatus
 
 
@@ -196,6 +198,7 @@ _ZONE_EVENTS = {0x80, 0x00, 0x85, 0x05}
 SCENARIO_EVENT = 0x9E
 # event types 0x00-0x71 (SmartLeague's list), top bit = start, clear = restore
 EVENT_TYPES = 0x72
+_INDEX_6_0 = {name: i for i, (name, _) in enumerate(EVENT_NAMES["6.0"])}
 KNOWN_EVENT_CODES = frozenset(c for c in range(256) if c & 0x7F < EVENT_TYPES)
 
 
@@ -214,9 +217,17 @@ def event_address(pointer: int, back: int, base: int, length: int, capacity: int
     return (base + slot * length) & 0xFFFF
 
 
-def parse_event(raw: bytes, index: int, areas: int) -> Event:
+def _as_6_0(code: int, name: str | None) -> int | None:
+    """The code the same event has on 6.0 (the order changes with the family)."""
+    index = _INDEX_6_0.get(name or "")
+    return None if index is None else code & 0x80 | index
+
+
+def parse_event(raw: bytes, index: int, areas: int, family: str | None = None) -> Event:
     seconds = int.from_bytes(raw[0:4], "little")
-    d1, d2, d3, _device, code = raw[4:9]
+    d1, d2, d3, _device, raw_code = raw[4:9]
+    name = event_name(family, raw_code)
+    code = _as_6_0(raw_code, name)
     mask = d1 | (d2 << 8)
     event_areas = frozenset(a + 1 for a in range(areas) if mask >> a & 1)
     zone = scenario = user = None
@@ -232,12 +243,13 @@ def parse_event(raw: bytes, index: int, areas: int) -> Event:
     return Event(
         index=index,
         timestamp=_EPOCH + timedelta(seconds=seconds),
-        code=code,
+        code=raw_code,
         areas=event_areas,
         zone=zone,
         scenario=scenario,
         user=user,
         raw=bytes(raw),
+        name=name,
     )
 
 

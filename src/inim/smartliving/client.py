@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import replace
+from typing import Any
 
 from .const import (
     NAME_LENGTH,
@@ -76,7 +77,7 @@ from .commands import (
     reset_memory_payload,
     scenario_payload,
 )
-from . import extras
+from . import extras, programming
 from .maps import MAPS, firmware_family
 from .const import Model
 from .protocol import Protocol, SmartLivingCommandError, SmartLivingError
@@ -252,8 +253,8 @@ class Client:
         zone_areas: dict[int, frozenset[int]] = {}
         if model.zone_records is not None:
             zone_areas = parse_zone_areas(
-                await self._config(model.zone_records, model.zones * model.zone_record_size),
-                model.zones,
+                await self._config(model.zone_records, 2 * model.zones * model.zone_record_size),
+                2 * model.zones,
                 model.areas,
                 model.zone_record_size,
             )
@@ -275,7 +276,8 @@ class Client:
                 if model.double_zones and types.get(terminal) == TERMINAL_TYPE_DOUBLE_ZONE:
                     second = terminal + model.zones
                     zones[second] = Zone(
-                        second, zone_names.get(second, ""), physical_index, areas, double_of=terminal,
+                        second, zone_names.get(second, ""), physical_index,
+                        zone_areas.get(second, areas), double_of=terminal,
                     )
 
         pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
@@ -463,6 +465,236 @@ class Client:
                 k, names.get(k, ""), raw[(k - 1) * size:k * size], k in enabled, k in programmed, model.areas)
             for k in range(1, count + 1) if len(raw) >= k * size
         }
+
+    async def _program_names(self, count: int) -> dict[int, str]:
+        """Names of the programmable events (6.0; not in the panel before)."""
+        model = self._model
+        if model is None or model.family != "6.0" or not count:
+            return {}
+        if model.name == "SmartLiving 10100":
+            return await self._names(model.config_base + extras.PROGRAM_NAMES_OFFSET, count)
+        raw = await self._protocol.read(BANK_MAIN, extras.PROGRAM_NAMES_POINTER, 2)
+        pointer = parse_name_pointer(raw, 0)
+        return await self._names(model.config_base + pointer, count) if pointer else {}
+
+    @property
+    def supports_programming(self) -> bool:
+        layout = self._layout()
+        return layout is not None and programming.layout_of(self._model.name, self._model.family) is not None
+
+    async def read_programming(self) -> dict[str, Any]:
+        """The panel's programming (see programming.py), read only and without
+        PINs: {"areas", "zones", "scenarios", "outputs", "keypads", "readers",
+        "phonebook", "codes", "keys", "programs", "output_events",
+        "phone_events"}; numbers are 1-based, as on the keypad."""
+        if self._configuration is None:
+            await self.read_configuration()
+        config, model, layout = self._configuration, self._model, self._layout()
+        assert config is not None and model is not None
+        table = programming.layout_of(model.name, model.family)
+        if layout is None or table is None:
+            return {}
+        family = model.family
+        terminals, areas = table["terminals"], table["areas"]
+        present = {
+            kind: extras.bits(await self._config(*layout["present"][kind])) for kind in ("keypad", "reader")
+        }
+        codes_layout, keys_layout = layout["codes"], layout["keys"]
+        names = programming.Names({
+            "area": config.area_names, "scenario": config.scenario_names,
+            "zone": {z.zone_id: z.name for z in config.zones.values()},
+            "output": {o.output_id: o.name for o in config.outputs.values()},
+            "code": await self._names_of("code", extras.CODE_NAMES_OFFSET, table["codes"]),
+            "key": await self._names_of("key", extras.KEY_NAMES_OFFSET, table["keys"]),
+            "keypad": await self._names_of("keypad", extras.KEYPAD_NAMES_OFFSET, table["keypads"]),
+            "reader": await self._names_of("reader", extras.NAMES_OFFSET["reader"], table["readers"]),
+            "phone": await self._names_of("phone", extras.PHONE_NAMES_OFFSET, table["phones"]),
+            "timer": await self._names_of("timer", extras.TIMER_NAMES_OFFSET, table["timers"]),
+            "program": await self._program_names(table["programs"]),
+        }, terminals, programming.FUNCTIONS_5 if family >= "5.0" else programming.FUNCTIONS)
+        events = programming.Events(table, family, names)
+        result: dict[str, Any] = {}
+
+        offset, size = table["area_records"]
+        result["areas"] = programming.parse_areas(await self._config_chunks(offset, size * areas), size, areas, family)
+
+        size = model.zone_record_size
+        zones = await self._config_chunks(model.zone_records, 2 * terminals * size)
+        records = await self._config_chunks(model.terminal_records, terminals * programming.TERMINAL_SIZE)
+        result["zones"] = {}
+        for zone in config.zones.values():
+            first = (zone.double_of or zone.zone_id) - 1
+            record = zones[(zone.zone_id - 1) * size:zone.zone_id * size]
+            if len(record) == size:
+                result["zones"][zone.zone_id] = programming.parse_zone(
+                    record, records[first * programming.TERMINAL_SIZE:(first + 1) * programming.TERMINAL_SIZE])
+
+        fixed = await self._config(table["fixed_outputs"], 2 * FIXED_OUTPUTS)
+        more = None
+        if table["more_output_options"] is not None:
+            more = await self._config_chunks(table["more_output_options"], terminals + FIXED_OUTPUTS)
+        result["outputs"] = {}
+        for output in config.outputs.values():
+            index = output.output_id - 1
+            if output.fixed:
+                time, options = fixed[2 * (index - terminals)], fixed[2 * (index - terminals) + 1]
+            else:
+                time, options = records[index * programming.TERMINAL_SIZE + 9:index * programming.TERMINAL_SIZE + 11]
+            result["outputs"][output.output_id] = programming.parse_output(
+                time, options, more[index] if more else None)
+
+        result["scenarios"] = {
+            s.scenario_id: {"name": s.name, "modes": dict(s.modes), "output": s.output}
+            for s in config.scenarios.values()
+        }
+
+        size = programming.KEYPAD_SIZE
+        raw = await self._config_chunks(table["keypad_records"], size * table["keypads"])
+        result["keypads"] = {}
+        for keypad in sorted(present["keypad"]):
+            record = raw[(keypad - 1) * size:keypad * size]
+            if len(record) < size:
+                continue
+            keys = [
+                f"F{k + 1}: {names.function(record[2 + 3 * k], record[3 + 3 * k])}"
+                for k in range(programming.FUNCTION_KEYS) if record[2 + 3 * k] not in programming.NO_FUNCTION
+            ]
+            result["keypads"][keypad] = {
+                "name": names.of("keypad", keypad, f"Tastiera {keypad}"),
+                "areas": programming.mask_ids(int.from_bytes(record[:2], "little"), areas), "keys": keys,
+                "options": programming.bits(record[38] & (0xFF if family >= "3.0" else 1), programming.KEYPAD_OPTIONS),
+            }
+
+        size = programming.READER_SIZE
+        raw = await self._config_chunks(table["reader_records"], size * table["readers"])
+        result["readers"] = [
+            {
+                "index": reader, "name": names.of("reader", reader, f"Lettore {reader}"),
+                "areas": programming.mask_ids(int.from_bytes(record[:2], "little"), areas),
+                "functions": {
+                    led: names.function(record[2 + 2 * k], record[3 + 2 * k])
+                    for k, led in enumerate(programming.READER_LEDS)
+                },
+            }
+            for reader in sorted(present["reader"])
+            if len(record := raw[(reader - 1) * size:reader * size]) == size
+        ]
+
+        offset, size = table["phone_records"]
+        raw = await self._config_chunks(offset, size * table["phones"])
+        result["phonebook"] = [
+            programming.parse_phone(
+                raw[(n - 1) * size:n * size], names.of("phone", n, f"Numero {n}"), n, areas, family)
+            for n in range(1, table["phones"] + 1)
+        ]
+
+        result["codes"] = await self._programmed_codes(codes_layout, table, names, family)
+        result["keys"] = await self._programmed_keys(keys_layout, table, names, family)
+
+        # events: what each one switches on and who it calls
+        offset, size = table["event_records"]
+        raw = await self._config_chunks(offset, size * events.count)
+        added = b""
+        if table["added_outputs"] is not None:
+            added = await self._config(table["added_outputs"], 24)
+        codes_used = {c["index"] for c in result["codes"]}
+        keys_used = {k["index"] for k in result["keys"]}
+        in_use = {
+            "zone": set(config.zones), "terminal": set(config.zones), "code": codes_used, "key": keys_used,
+            "area": {z for zone in config.zones.values() for z in zone.areas}, "keypad": present["keypad"],
+            "reader": present["reader"], "scenario": set(config.scenarios),
+        }
+
+        programs = []
+        if table["equations"] is not None:
+            size_eq = programming.EQUATION_SIZE
+            block = await self._config_chunks(table["equations"], size_eq * table["programs"])
+            for n in range(1, table["programs"] + 1):
+                formula = programming.equation_text(block[(n - 1) * size_eq:n * size_eq], events)
+                if formula:
+                    name = names.of("program", n, "")
+                    programs.append({"index": n, "formula": formula, **({"name": name} if name else {})})
+        in_use["program"] = {p["index"] for p in programs}
+        by_output, by_phone = programming.parse_event_effects(
+            raw, size, events, added, config.outputs,
+            lambda kind, index: kind not in in_use or index + 1 in in_use[kind])
+        # an event can point to a number that is not programmed: nobody is called
+        numbers = {p["index"] for p in result["phonebook"] if p["number"]}
+        by_phone = {n: e for n, e in sorted(by_phone.items()) if n in numbers}
+        result["output_events"] = dict(sorted(by_output.items()))
+        result["phone_events"] = {n: programming.group_events(e) for n, e in by_phone.items()}
+        for program in programs:
+            title = f"Evento programmabile ({names.object('program', program['index'] - 1)})"
+            for key, when in (("on", "attivazione"), ("off", "ripristino")):
+                found = [names.output(o) for o, e in sorted(by_output.items()) if {"event": title, "when": when} in e]
+                if found:
+                    program[key] = found
+            calls = [names.of("phone", n, f"Numero {n}") for n, e in sorted(by_phone.items()) if any(t == title for t, _ in e)]
+            if calls:
+                program["calls"] = calls
+        result["programs"] = programs
+        for number, scenario in result["scenarios"].items():
+            title = f"Applicazione scenario ({names.scenario(number)})"
+            own = [scenario["output"]] if scenario["output"] else []
+            for key, when in (("on", "attivazione"), ("off", "ripristino")):
+                ids = (own if key == "on" else []) + [
+                    o for o, e in sorted(by_output.items()) if {"event": title, "when": when} in e]
+                if ids:
+                    scenario[key] = [names.output(o) for o in dict.fromkeys(ids)]
+        return result
+
+    async def _programmed_codes(self, layout, table, names, family: str) -> list[dict[str, Any]]:
+        """The user codes with a name of their own (no PIN is in this table)."""
+        count, size, offset, enable_offset = layout
+        enabled = extras.bits(await self._config(enable_offset, (count + 7) // 8))
+        raw = await self._config_chunks(offset, count * size)
+        menus = programming.CODE_MENUS if family >= "3.0" else programming.CODE_MENUS_OLD
+        options = programming.CODE_OPTIONS if family >= "5.1" else programming.CODE_OPTIONS_OLD
+        result = []
+        for code in range(1, count + 1):
+            name = names.of("code", code, "")
+            record = raw[(code - 1) * size:code * size]
+            if programming.is_default_name(name) or len(record) < size:
+                continue
+            at = 4 + 2 * programming.FUNCTION_KEYS + 2 * programming.GENERIC_KEYS
+            mask = int.from_bytes(record[at + 2:at + 2 + table["output_mask"]], "little")
+            result.append({
+                "index": code, "name": name, "enabled": code in enabled,
+                "areas": programming.mask_ids(int.from_bytes(record[:2], "little"), table["areas"]),
+                "menus": programming.bits(int.from_bytes(record[2:4], "little"), menus),
+                "keys": [
+                    f"F{k + 1}: {names.function(record[4 + 2 * k], record[5 + 2 * k])}"
+                    for k in range(programming.FUNCTION_KEYS) if record[4 + 2 * k] not in programming.NO_FUNCTION
+                ],
+                "options": programming.bits(record[at], options), "timer": record[at + 1],
+                "outputs": [
+                    names.output(o) for o in sorted(self._configuration.outputs) if mask >> (o - 1) & 1
+                ],
+            })
+        return result
+
+    async def _programmed_keys(self, layout, table, names, family: str) -> list[dict[str, Any]]:
+        count, size, offset, enable_offset, _ = layout
+        enabled = extras.bits(await self._config(enable_offset, (count + 7) // 8))
+        raw = await self._config_chunks(offset, count * size)
+        functions = (size - 4) // 2          # 1 on 1.0 (6 bytes), 4 after (12)
+        result = []
+        for key in range(1, count + 1):
+            name = names.of("key", key, "")
+            record = raw[(key - 1) * size:key * size]
+            if programming.is_default_name(name) or len(record) < size:
+                continue
+            result.append({
+                "index": key, "name": name, "enabled": key in enabled,
+                "areas": programming.mask_ids(int.from_bytes(record[:2], "little"), table["areas"]),
+                "options": programming.bits(record[2 + 2 * functions], programming.KEY_OPTIONS),
+                "timer": record[3 + 2 * functions],
+                "functions": [
+                    names.function(record[2 + 2 * k], record[3 + 2 * k])
+                    for k in range(functions) if record[2 + 2 * k] not in programming.NO_FUNCTION
+                ],
+            })
+        return result
 
     async def read_timer_programs(self) -> dict[int, extras.TimerProgram]:
         """{timer: TimerProgram}: two on/off slots per weekday, exceptions, areas."""
@@ -777,7 +1009,7 @@ class Client:
         areas_raw = await self._protocol.read(BANK_MAIN, AREAS_STATUS_ADDRESS, area_status_length(model.areas))
         # two bits per zone; with double zones the block goes on for the
         # second zones (SmartLeague reads 51 bytes on a 10100)
-        states_length = 2 * 2 * model.zones // 8 + 1 if model.double_zones else ZONES_STATUS_LENGTH
+        states_length = max(ZONES_STATUS_LENGTH, 2 * 2 * model.zones // 8 + 1)
         states = await self._protocol.read(BANK_MAIN, ZONES_STATUS_ADDRESS, states_length)
         enabled = await self._protocol.read(BANK_MAIN, ZONES_ENABLED_ADDRESS, ZONES_ENABLED_LENGTH)
         _, output_length = output_state_layout(model.zones, FIXED_OUTPUTS)
@@ -827,7 +1059,7 @@ class Client:
             data = await self._protocol.read(base >> 16, model.config_base + address, EVENT_LENGTH)
             if not any(data):
                 break
-            events.append(parse_event(data, address, model.areas))
+            events.append(parse_event(data, address, model.areas, model.family))
         return events
 
     async def _command(self, address: int, payload: bytes) -> None:

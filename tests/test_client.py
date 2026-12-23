@@ -535,7 +535,7 @@ async def test_515_firmware_6_end_to_end():
         # logical 1 on the panel, logical 2 (an output) on the first keypad
         (0, base + 0x4595): bytes([0]) + b"\xff" * 59 + bytes([1]) + b"\xff" * 9,
         (0, base + 0x306F): bytes(12 + 11) + bytes([1]) + bytes(12 * 19 - 12),
-        (0, base + 0x2F07): bytes([0b10, 0]) + bytes(9 * 20 - 2),
+        (0, base + 0x2F07): bytes([0b10, 0]) + bytes(9 * 40 - 2),
         (0, base + 0x42BF): bytes([0x21, 0, 0, 7, 2]) + bytes(5 * 29),
         (0, 0x002000): bytes([0x14, 0, 0]) + bytes(10),
     }
@@ -588,3 +588,15 @@ async def test_old_firmware_through_smartlan_si():
     assert config.zones[2].name == "Vol"
     assert [e.code for e in events] == [0x8A, 0x80]
     assert fake.commands[-1][0] == 0x002009
+
+
+def test_double_zones_on_every_model():
+    """SmartLeague has them on the 505, 515, 1050 and 10100 alike."""
+    from inim.smartliving.const import MODELS
+    from inim.smartliving.maps import MAPS
+
+    assert all(model.double_zones for model in MODELS.values())
+    for (name, family), table in MAPS.items():
+        zones = next(m.zones for m in MODELS.values() if m.name == name)
+        end = table["zone_records"] + 2 * zones * table["zone_record_size"]
+        assert table["terminal_records"] == end or table["terminal_records"] < table["zone_records"], (name, family)

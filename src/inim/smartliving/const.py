@@ -128,8 +128,10 @@ class Model:
     # double zones (e.g. MC200: contact + inertial on one terminal): the
     # terminal record's type byte is 3 and the second zone is terminal +
     # zones, with its own name, state, exclusion and memory bits (read on a
-    # 10100 firmware 6.07); excluded with the physical index + 0x100
-    double_zones: bool = False
+    # 10100 firmware 6.07; SmartLeague has them on every model, with the same
+    # tables: 2 zone records and 2 names per terminal); excluded with the
+    # physical index + 0x100
+    double_zones: bool = True
     # timers, thermostats, radio devices, Nexus and supply voltage, as
     # SmartLeague reads them (read on a 10100 firmware 6.07; see extras.py)
     extras: bool = False
@@ -172,7 +174,7 @@ MODELS: Final[dict[str, Model]] = {
         area_names=0xFF0000, zone_names=0xFF00F0, scenario_names=0xFF2350,
         terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
-        verified=False, config_base=0xFF0000, double_zones=True, extras=True,
+        verified=False, config_base=0xFF0000, extras=True,
         keypads=15,
     ),
     "515": Model(
