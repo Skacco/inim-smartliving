@@ -90,3 +90,32 @@ def test_event_names_follow_the_firmware():
     raw = bytes(4) + bytes([0, 0, 2, 0, 0x9D])
     assert parse_event(raw, 0, 10, "5.1").scenario == 3 and parse_event(raw, 0, 15, "6.0").scenario is None
     assert all(name for types in EVENT_TYPES.values() for name, _ in types)
+
+
+def test_line_settings():
+    """Thresholds of a real 10100 and 1050: SmartLeague's defaults."""
+    record = bytes.fromhex("10385b7db404400000000003")
+    assert prog.parse_line(record) == ((1.6, 5.6, 9.1, 12.5, 18.0), 4, 0x40)
+    assert prog.BALANCES[4] == "Zona doppia"
+    assert prog.parse_line(bytes(12)) is None and prog.parse_line(b"\xff" * 12) is None
+
+
+def test_siren_events_have_their_own_numbering():
+    """430 on a real 1050: the memory reset of area 1, SmartLeague's default
+    cause for switching a siren off (the 6.0 event table has disarming there)."""
+    record = b"\xff\x7f" * 10 + (430).to_bytes(2, "little") + (0x8000 | 2).to_bytes(2, "little") + b"\xff\x7f" * 8
+    for family in ("5.1", "6.0"):
+        layout = PROGRAMMING["SmartLiving 1050", family]
+        events = prog.Events(layout, family, prog.Names({"area": {1: "Casa"}}, layout["terminals"]), sirens=True)
+        assert prog.parse_siren(record, events, lambda kind, index: True) == {
+            "LED verde": [], "LED rosso": [],
+            "Spegnimento": ["Reset memorie di area (Casa)", "Allarme zona (Zona 3) (invertito)"]}
+    assert prog.parse_siren(record, events, lambda kind, index: False)["Spegnimento"] == []
+
+
+def test_siren_event_ids_as_smartleague():
+    """The constants of Centrale5.dll for a 1050 5.1 (SABOTAGGIO_CENTRALE...)."""
+    layout = PROGRAMMING["SmartLiving 1050", "5.1"]
+    events = prog.Events(layout, "5.1", prog.Names({}, layout["terminals"]), sirens=True)
+    assert events.text(745).startswith("Applicazione scenario") and events.text(775).startswith("Evento programmabile")
+    assert events.find(805)[0] == "Tasto di emergenza" and events.find(808)[0] == "Sabotaggio centrale da antiapertura"

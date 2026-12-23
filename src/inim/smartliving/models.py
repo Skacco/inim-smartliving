@@ -56,6 +56,20 @@ class Output:
 
 
 @dataclass(frozen=True)
+class LineSetting:
+    """How a wired terminal is balanced: SmartLeague's five "Soglie zone" (kΩ,
+    ascending), "Bilanciamento" (index of programming.BALANCES) and detector
+    (0 generic, 0x40 inertial, 0x80 shutter)."""
+
+    thresholds: tuple[float, ...]
+    balance: int
+    detector: int
+    # where the terminal is: "panel", "expansion" or "keypad", its number and
+    # the terminal on it, all from 1 (0 for the panel)
+    location: tuple[str, int, int]
+
+
+@dataclass(frozen=True)
 class Event:
     index: int                      # position in the panel log
     timestamp: datetime             # panel time

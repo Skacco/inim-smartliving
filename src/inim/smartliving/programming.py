@@ -73,6 +73,14 @@ NO_FUNCTION: Final = (0, 0xFF)
 _DEFAULT_NAME = re.compile(r"(CODICE|CHIAVE|NUMERO|TIMER|EV\.?\s*PROG\.?)\s*\d+", re.IGNORECASE)
 
 
+# SmartLeague's "Bilanciamento", as in the terminal record
+BALANCES: tuple[str, ...] = (
+    "Normalmente aperto", "Normalmente chiuso", "Bilanciato", "Doppio bilanciamento",
+    "Zona doppia", "Zona doppia con EOL", "Personalizzato",
+)
+SIREN_SIZE = 40
+
+
 def event_name(family: str | None, code: int) -> str | None:
     """Name of a log event (low 7 bits of its code): the numbering changes
     with the firmware family (12 is the area disarming on 6.0, the memory
@@ -170,6 +178,33 @@ def parse_phone(rec: bytes, name: str, index: int, areas: int, family: str) -> d
     return result
 
 
+def parse_line(record: bytes) -> tuple[tuple[float, ...], int, int] | None:
+    """(thresholds in kΩ, balance, detector) of a terminal record; None when
+    the terminal has no balancing (not used)."""
+    thresholds = tuple(b / 10 for b in record[:5])
+    if len(record) < TERMINAL_SIZE or not all(0 < a < b for a, b in zip(thresholds, thresholds[1:])):
+        return None
+    if record[5] >= len(BALANCES):
+        return None
+    return thresholds, record[5], record[6] & 0xC0
+
+
+def parse_siren(record: bytes, events: "Events", used) -> dict[str, list[str]]:
+    """A siren's events: 5 for the green LED, 5 for the red one, 5 that
+    switch it off (2 bytes each, top bit = inverted, 0x7FFF = none). Events of
+    objects the panel does not use are left out, as SmartLeague does."""
+    result: dict[str, list[str]] = {}
+    for title, first in (("LED verde", 0), ("LED rosso", 5), ("Spegnimento", 10)):
+        result[title] = lines = []
+        for k in range(first, first + 5):
+            value = int.from_bytes(record[2 * k:2 * k + 2], "little")
+            found = events.find(value & 0x7FFF)
+            if value & 0x7FFF == 0x7FFF or found is None or not used(found[1], found[2]):
+                continue
+            lines.append(events.text(value & 0x7FFF) + (" (invertito)" if value & 0x8000 else ""))
+    return result
+
+
 class Names:
     """Names of the panel's objects, for functions and events (ids 1-based)."""
 
@@ -213,11 +248,18 @@ class Names:
         return self.of(kind, n, f"{titles[kind]} {n}".strip())
 
 
+_NOT_FOR_SIRENS = ("Disinserimento di area", "Panico", "Eventi Periodici")
+_LAST_FOR_SIRENS = "Malfunzionamento uscita"
+
+
 class Events:
     """Numbering of the event table: every type in the family's order, one
     record per object of that type."""
 
-    def __init__(self, layout: dict[str, Any], family: str, names: Names) -> None:
+    def __init__(self, layout: dict[str, Any], family: str, names: Names, sirens: bool = False) -> None:
+        """sirens=True: the numbering of the sirens' events (SmartLeague's
+        CompilaDettaglioEventi): no disarming, panic and periodic events, and
+        nothing after the output fault."""
         self.names = names
         sizes = {
             "zone": 2 * layout["terminals"], "terminal": layout["terminals"], "area": layout["areas"],
@@ -228,9 +270,13 @@ class Events:
         self.groups = []
         first = 0
         for title, kind in EVENT_TYPES[family]:
+            if sirens and title in _NOT_FOR_SIRENS:
+                continue
             size = sizes[kind] if kind else 1
             self.groups.append((first, size, title, kind))
             first += size
+            if sirens and title == _LAST_FOR_SIRENS:
+                break
         self.count = first
 
     def find(self, number: int) -> tuple[str, str | None, int] | None:

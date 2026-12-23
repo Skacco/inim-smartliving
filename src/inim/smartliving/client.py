@@ -46,7 +46,7 @@ from .const import (
     Model,
     model_from_firmware,
 )
-from .models import Configuration, Event, Output, PanelInfo, Scenario, Status, Zone
+from .models import Configuration, Event, LineSetting, Output, PanelInfo, Scenario, Status, Zone
 
 # a zone whose position in the terminal table is not known (firmware 5.x)
 NO_PHYSICAL_INDEX = -1
@@ -112,6 +112,7 @@ class Client:
         self._protocol = Protocol(host, port, password, timeout, logger, username=username, encrypted=encrypted)
         self._model: Model | None = None
         self._configuration: Configuration | None = None
+        self._terminal_records = b""
 
     @property
     def model(self) -> Model | None:
@@ -247,9 +248,8 @@ class Client:
         )
 
         table = parse_terminal_table(await self._config(model.terminal_table, model.physical_terminals))
-        types = parse_terminal_types(
-            await self._config(model.terminal_records, model.zones * TERMINAL_RECORD_SIZE), model.zones
-        )
+        self._terminal_records = await self._config(model.terminal_records, model.zones * TERMINAL_RECORD_SIZE)
+        types = parse_terminal_types(self._terminal_records, model.zones)
         zone_areas: dict[int, frozenset[int]] = {}
         if model.zone_records is not None:
             zone_areas = parse_zone_areas(
@@ -485,7 +485,7 @@ class Client:
     async def read_programming(self) -> dict[str, Any]:
         """The panel's programming (see programming.py), read only and without
         PINs: {"areas", "zones", "scenarios", "outputs", "keypads", "readers",
-        "phonebook", "codes", "keys", "programs", "output_events",
+        "phonebook", "codes", "keys", "programs", "sirens", "output_events",
         "phone_events"}; numbers are 1-based, as on the keypad."""
         if self._configuration is None:
             await self.read_configuration()
@@ -497,7 +497,8 @@ class Client:
         family = model.family
         terminals, areas = table["terminals"], table["areas"]
         present = {
-            kind: extras.bits(await self._config(*layout["present"][kind])) for kind in ("keypad", "reader")
+            kind: extras.bits(await self._config(*layout["present"][kind])) for kind in ("keypad", "reader", "siren")
+            if kind in layout["present"]
         }
         codes_layout, keys_layout = layout["codes"], layout["keys"]
         names = programming.Names({
@@ -526,8 +527,10 @@ class Client:
             first = (zone.double_of or zone.zone_id) - 1
             record = zones[(zone.zone_id - 1) * size:zone.zone_id * size]
             if len(record) == size:
-                result["zones"][zone.zone_id] = programming.parse_zone(
-                    record, records[first * programming.TERMINAL_SIZE:(first + 1) * programming.TERMINAL_SIZE])
+                terminal = records[first * programming.TERMINAL_SIZE:(first + 1) * programming.TERMINAL_SIZE]
+                item = result["zones"][zone.zone_id] = programming.parse_zone(record, terminal)
+                if zone.double_of is None and (line := programming.parse_line(terminal)) is not None:
+                    item["balance"], item["thresholds"] = programming.BALANCES[line[1]], list(line[0])
 
         fixed = await self._config(table["fixed_outputs"], 2 * FIXED_OUTPUTS)
         more = None
@@ -615,9 +618,11 @@ class Client:
                     name = names.of("program", n, "")
                     programs.append({"index": n, "formula": formula, **({"name": name} if name else {})})
         in_use["program"] = {p["index"] for p in programs}
-        by_output, by_phone = programming.parse_event_effects(
-            raw, size, events, added, config.outputs,
-            lambda kind, index: kind not in in_use or index + 1 in in_use[kind])
+
+        def used(kind: str | None, index: int) -> bool:
+            return kind not in in_use or index + 1 in in_use[kind]
+
+        by_output, by_phone = programming.parse_event_effects(raw, size, events, added, config.outputs, used)
         # an event can point to a number that is not programmed: nobody is called
         numbers = {p["index"] for p in result["phonebook"] if p["number"]}
         by_phone = {n: e for n, e in sorted(by_phone.items()) if n in numbers}
@@ -633,6 +638,20 @@ class Client:
             if calls:
                 program["calls"] = calls
         result["programs"] = programs
+
+        result["sirens"] = []
+        if table["siren_records"] is not None and present.get("siren"):
+            size = programming.SIREN_SIZE
+            raw = await self._config_chunks(table["siren_records"], size * max(present["siren"]))
+            siren_names = await self._names_of("siren", extras.NAMES_OFFSET["siren"], max(present["siren"]))
+            siren_events = programming.Events(table, family, names, sirens=True)
+            result["sirens"] = [
+                {
+                    "index": siren, "name": (siren_names.get(siren) or "").strip() or f"Sirena {siren}",
+                    "events": programming.parse_siren(raw[(siren - 1) * size:siren * size], siren_events, used),
+                }
+                for siren in sorted(present["siren"])
+            ]
         for number, scenario in result["scenarios"].items():
             title = f"Applicazione scenario ({names.scenario(number)})"
             own = [scenario["output"]] if scenario["output"] else []
@@ -749,10 +768,40 @@ class Client:
             data += await self._config(offset + len(data), min(200, length - len(data)))
         return bytes(data)
 
+    @property
+    def line_settings(self) -> dict[int, LineSetting]:
+        """{zone: LineSetting} of the wired terminals (the first zone of a
+        double one), from the configuration already read."""
+        config, model = self._configuration, self._model
+        if config is None or model is None:
+            return {}
+        first_keypad = model.physical_terminals - extras.KEYPAD_TERMINALS * model.keypads
+        result = {}
+        for zone in config.zones.values():
+            index = zone.physical_index
+            if zone.double_of is not None or index < 0:
+                continue
+            at = (zone.zone_id - 1) * TERMINAL_RECORD_SIZE
+            line = programming.parse_line(self._terminal_records[at:at + TERMINAL_RECORD_SIZE])
+            if line is None:
+                continue
+            if index < extras.CENTRAL_TERMINALS:
+                location = ("panel", 0, index + 1)
+            elif index < first_keypad:
+                device, slot = divmod(index - extras.CENTRAL_TERMINALS, extras.EXPANSION_TERMINALS)
+                location = ("expansion", device + 1, slot + 1)
+            else:
+                device, slot = divmod(index - first_keypad, extras.KEYPAD_TERMINALS)
+                location = ("keypad", device + 1, slot + 1)
+            result[zone.zone_id] = LineSetting(*line, location)
+        return result
+
     async def read_zone_values(self) -> dict[int, float]:
-        """{zone: line value %} of the zones on the panel's own terminals, on
-        expansions and on keypads (SmartLeague LeggiValoreSoglia). Missing
-        expansions and keypads are not read, as SmartLeague does."""
+        """{zone: line resistance in kΩ} of the zones on the panel's own
+        terminals, on expansions and on keypads (SmartLeague's
+        LeggiValoreSoglia: units of 10 Ω, shown on the scale of the thresholds;
+        100 = open line). Missing expansions and keypads are not read, as
+        SmartLeague does."""
         config = self._configuration
         layout = self._layout()
         model = self._model
