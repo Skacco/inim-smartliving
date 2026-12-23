@@ -124,7 +124,7 @@ async def panel():
 
 async def test_firmware_5_names_at_0xff0000():
     """1050 firmware 5.11: name pointers from 0x8100, names at 0xFF0000 + pointer."""
-    fake = FakePanel(firmware=b"5.11 01050  ")
+    fake = FakeGPanel(firmware=b"5.11 01050  ")
     # name pointers 0x4014-0x402F (areas ... outputs, macros, events, sirens)
     pointers = bytes.fromhex("0000a000e006000a400be00b200d6013501430160017a0174018e018")
     fake.memory = {k: v for k, v in fake.memory.items() if k[0] == 0 and k[1] < 0x010000}
@@ -151,9 +151,14 @@ async def test_firmware_5_names_at_0xff0000():
     fake.memory[(0, 0x02075A)] = (215).to_bytes(2, "little")
     fake.memory[(0, 0xFF7740)] = bytes([1, 0, 0x64]) + bytes(192)
     fake.memory[(0, 0x000D0A)] = bytes([0b00000001, 0])
+    # event log: 2 records written, ring not full yet (head at 0xEE58)
+    fake.memory[(0, 0xFFEE58)] = bytes([2, 0, 0, 0])
+    fake.memory[(0, 0xFFEE5C)] = (
+        bytes.fromhex("10000000" "0100" "05" "02" "8a") + bytes.fromhex("20000000" "0100" "06" "00" "80"))
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     try:
-        client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
+        client = Client("127.0.0.1", server.sockets[0].getsockname()[1],
+                        username="installer", password="panel-secret")
         config = await client.read_configuration()
         assert client.supports_timers
         timers = await client.read_timers()
@@ -163,8 +168,6 @@ async def test_firmware_5_names_at_0xff0000():
         assert not client.supports_panel_status
         assert await client.read_panel_status() is None
         events = await client.read_events(10)
-        with pytest.raises(SmartLivingCommandError):
-            await client.set_zone_excluded("123456", 1, True)
         await client.close()
     finally:
         server.close()
@@ -180,7 +183,7 @@ async def test_firmware_5_names_at_0xff0000():
     assert config.scenarios[2].name == "DISINSERITO"
     assert config.scenarios[6].modes == {1: 4, 2: 4, 3: 1, 4: 4}
     assert config.outputs[51].name == "SIRENA" and config.outputs[53].name == "OUT 2 TERMOSTATO"
-    assert events == []  # the 5.x event log is not known yet
+    assert [e.code for e in events] == [0x80, 0x8A] and events[0].zone == 7
     assert sorted(timers) == list(range(1, 11))
     assert timers[1].name == "NOTTE" and timers[1].enabled and not timers[1].active
     assert timers[2].name == "IRRIGAZIONE" and timers[2].enabled and timers[2].active
@@ -346,7 +349,7 @@ async def test_unverified_model_falls_back_to_areas_only():
     # hang up (as the 6.09 addresses did on a 10100 with firmware 6.07).
     # The areas must still come through.
     fake = FakePanel(firmware=b"6.07 10100  ")
-    fake.closes.add((0, 0xFF0000 + 0xC81F))
+    fake.closes.add((0, 0x010000 + 0xC81F))
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
@@ -551,3 +554,37 @@ async def test_515_firmware_6_end_to_end():
     assert config.zones[1].name == "Porta" and config.zones[1].areas == {2}
     assert config.scenarios[1].modes == {1: 1, 2: 2} and config.scenarios[1].output == 2
     assert client.supports_timers and client.supports_codes and client.supports_thermostats
+
+
+async def test_old_firmware_through_smartlan_si():
+    """1050 3.0 through a SmartLAN/SI: tables of its family from 0x010000,
+    names in bank 0, exclusion with the same command."""
+    fake = FakePanel(firmware=b"3.05 01050  ")
+    base = 0x010000
+    keep = {k: v for k, v in fake.memory.items() if k[1] < 0x010000}
+    pointers = [0x8100, 0x81A0, 0x87E0, 0x8B00, 0x8C40, 0x8CE0, 0x8E20, 0x9460, 0x9550, 0x9730, 0x9800]
+    fake.memory = keep | {
+        (0, 0x004014): b"".join(p.to_bytes(2, "little") for p in pointers),
+        (0, base + 0x8100): _names(["Casa"] + [""] * 9),
+        (0, base + 0x81A0): _names(["Porta", "Vol"] + [""] * 48),
+        (0, base + 0x5602): bytes([0, 1]) + b"\xff" * 128,
+        (0, base + 0x32BE): bytes([1, 0]) + bytes(448),
+        (0, base + 0xD000): bytes([1, 0, 1, 0]),       # ring full: the newest is record 0
+        (0, base + 0xD004): bytes.fromhex("10000000" "0100" "05" "02" "8a"),
+        (0, base + 0xD004 + 499 * 9): bytes.fromhex("08000000" "0100" "06" "00" "80"),
+    }
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    client = Client("127.0.0.1", server.sockets[0].getsockname()[1])
+    try:
+        config = await client.read_configuration()
+        events = await client.read_events(2)
+        await client.set_zone_excluded("123456", 2, True)
+    finally:
+        await client.close()
+        server.close()
+        await server.wait_closed()
+    assert client.model.family == "3.0" and client.model.config_base == base
+    assert config.area_names[1] == "Casa" and config.zones[1].areas == {1}
+    assert config.zones[2].name == "Vol"
+    assert [e.code for e in events] == [0x8A, 0x80]
+    assert fake.commands[-1][0] == 0x002009

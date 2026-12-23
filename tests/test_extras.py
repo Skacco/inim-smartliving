@@ -147,7 +147,7 @@ def test_timer_enable_writes_one_bit_and_reads_back():
 
     c = Client.__new__(Client)
     c._protocol = P()
-    c._model = SimpleNamespace(config_base=0xFF0000, tables_5x=False, names_base_5x=None, name="SmartLiving 10100")
+    c._model = SimpleNamespace(config_base=0xFF0000, family="6.0", names_base_5x=None, name="SmartLiving 10100")
     asyncio.run(c.set_timer_enabled(10, True))        # timer 10: byte +1, bit 1
     assert c._protocol.writes == [(0, 0xFFF6AA, bytes([0b0000_0011]))]
     asyncio.run(c.set_timer_enabled(10, True))        # already on: nothing written
@@ -171,7 +171,7 @@ def _fake_client(mem, model_name="SmartLiving 1050", areas=10):
     c = Client.__new__(Client)
     c._protocol = P()
     c._model = SimpleNamespace(
-        config_base=0xFF0000, tables_5x=False, names_base_5x=None, name=model_name, areas=areas,
+        config_base=0xFF0000, family="6.0", names_base_5x=None, name=model_name, areas=areas,
         zones=50, physical_terminals=130, keypads=10, names_bank=1)
     c._configuration = None
     return c
@@ -281,10 +281,11 @@ def test_timer_exceptions_write():
 
 def test_keys_and_timer_of_a_real_1050_511():
     """Records read on a real 1050 firmware 5.11."""
-    from inim.smartliving.extras import LAYOUTS, parse_key, parse_timer_program
+    from inim.smartliving.extras import parse_key, parse_timer_program
+    from inim.smartliving.maps import MAPS
     key = parse_key(1, "", bytes.fromhex("0100010001010200051c8400"), True, True, 10)
     assert key.areas == {1} and key.timer is None
-    size = LAYOUTS["SmartLiving 1050", 5]["timer_program"][1]
+    size = MAPS["SmartLiving 1050", "5.1"]["timer_program"][1]
     raw = (bytes.fromhex("ffff06ffffff00ff") * 7).ljust(size, b"\xff")
     p = parse_timer_program(1, raw, 10)
     assert p.days[0] == ((None, "06:00"), (None, None)) and p.exceptions == () and p.areas is None
@@ -301,18 +302,30 @@ def test_code_of_a_real_1050_511():
 
 def test_tables_are_contiguous_in_the_maps():
     """Each table ends where the next one of SmartLeague's map starts."""
-    from inim.smartliving.const import MODELS, TABLES_5X
-    from inim.smartliving.extras import LAYOUTS
+    from inim.smartliving.const import MODELS
+    from inim.smartliving.extras import TIMER_FORMATS
+    from inim.smartliving.maps import MAPS
     models = {m.name: m for m in MODELS.values()}
-    assert len(LAYOUTS) == 8
-    for (name, fw), layout in LAYOUTS.items():
-        m = models[name]
-        t = TABLES_5X[name] if fw == 5 else dict(
-            terminal_table=m.terminal_table, terminal_records=m.terminal_records,
-            zone_records=m.zone_records, scenario_records=m.scenario_records)
-        count, size, codes, _ = layout["codes"]
-        keys = layout["keys"]
-        assert t["zone_records"] + 2 * m.zones * 9 == t["terminal_records"]
+    assert len(MAPS) == 30
+    for (name, family), t in MAPS.items():
+        zones = models[name].zones
+        count, size, codes, _ = t["codes"]
+        keys = t["keys"]
+        assert t["zone_records"] + 2 * zones * t["zone_record_size"] == t["terminal_records"]
         assert codes + (count + 2) * size == keys[2]
         assert keys[2] + keys[0] * keys[1] == t["scenario_records"]
-        assert keys[4] < t["terminal_table"]
+        assert t["timer_program"][1] in TIMER_FORMATS
+
+
+def test_timer_program_one_slot():
+    """Firmware up to 4.x: one slot a day (LeggiTimer_100_400)."""
+    from inim.smartliving.extras import TIMER_FORMATS, parse_timer_program, timer_day_bytes
+    import pytest
+    for size, exceptions in ((148, 15), (68, 5)):
+        raw = bytes([7, 30, 8, 15]) + b"\xff" * 24 + bytes([11, 24, 0, 6, 9, 0, 10, 0]) + b"\xff" * (8 * (exceptions - 1))
+        assert len(raw) == size
+        p = parse_timer_program(1, raw, 10)
+        assert p.days[0] == (("07:30", "08:15"), (None, None)) and p.exceptions[0].stop == (1, 6)
+        assert timer_day_bytes([("07:30", "08:15")], TIMER_FORMATS[size]) == raw[:4]
+        with pytest.raises(ValueError):
+            timer_day_bytes([("07:30", "08:15"), ("09:00", "10:00")], TIMER_FORMATS[size])

@@ -61,7 +61,6 @@ FIXED_OUTPUTS: Final[int] = 3
 EVENT_POINTER_ADDRESS: Final[int] = 0x001FFE
 EVENT_POINTER_LENGTH: Final[int] = 4
 EVENT_LENGTH: Final[int] = 9
-EVENT_BASE: Final[int] = 0x9204
 
 COMMAND_RESULT_ADDRESS: Final[int] = 0x002004
 COMMAND_RESULT_LENGTH: Final[int] = 1
@@ -122,10 +121,6 @@ class Model:
     scenario_record_size: int
     verified: bool          # read on a real panel of this model
     events: bool = False    # event log read on a real panel of this model
-    # records in the event log ring (500 on the 1050, 1000 on the 10100:
-    # SmartLeague lists 1000 on a full 10100 log);
-    # None: not known, the read stops at the start of the ring
-    event_capacity: int | None = None
     # where the configuration memory starts (bank 0, and bank 1 for the
     # name tables pointed to from 0x4014): 0x010000 on the 1050, 0xFF0000
     # on the 10100
@@ -138,18 +133,15 @@ class Model:
     # timers, thermostats, radio devices, Nexus and supply voltage, as
     # SmartLeague reads them (read on a 10100 firmware 6.07; see extras.py)
     extras: bool = False
-    # firmware 5.x (name pointers not starting at 0, see NAMES_BASE_5X): base
-    # the name pointers count from; the terminal table and the event log of
-    # that layout are not known yet (no exclusion, no zone areas, no log)
+    # firmware family the tables below are of (maps.MAPS), e.g. "5.1"
+    family: str = "6.0"
+    zone_record_size: int = 9
+    # a firmware not in the maps: base the name pointers count from (names
+    # only: no zone areas, exclusion or log)
     names_base_5x: int | None = None
-    # firmware 5.x with its configuration tables known (TABLES_5X): read as
-    # on 6.x, with the addresses below
-    tables_5x: bool = False
     # bank of the name tables: 1, but 0 on the 505/515 (SmartLeague adds
     # 0x10000 to the name pointers only on the bigger panels)
     names_bank: int = BANK_NAMES
-    # event log, from the configuration base (bank = names_bank)
-    event_base: int = 0x9204
     # keypads: their terminals (2 each) close the physical terminal table
     keypads: int = 10
 
@@ -166,30 +158,12 @@ class Model:
 # layout (areas, zones, ... scenarios, outputs) as on 6.08: read with memory
 # reads, areas from 0xFF8100, zones from 0xFF81A0, relay/OC1/OC2 at 0xFF9800.
 NAMES_BASE_5X: Final[int] = 0xFF0000
-# The configuration tables of firmware 5.1x, per model, relative to
-# NAMES_BASE_5X, from SmartLeague's map (Centrale5.dll). The 1050 ones are
-# confirmed on a real 1050 firmware 5.11; the others not read on a panel yet.
-TABLES_5X: Final[dict[str, dict[str, int]]] = {
-    "SmartLiving 505": dict(
-        terminal_table=0x3689, terminal_records=0x222E, zone_records=0x217A, scenario_records=0x33B3,
-    ),
-    "SmartLiving 515": dict(
-        terminal_table=0x3D26, terminal_records=0x2814, zone_records=0x26AC, scenario_records=0x3A50,
-    ),
-    "SmartLiving 1050": dict(
-        terminal_table=0x69B3, terminal_records=0x489E, zone_records=0x451A, scenario_records=0x648E,
-    ),
-    "SmartLiving 10100": dict(
-        terminal_table=0xB66C, terminal_records=0x77EC, zone_records=0x70E4, scenario_records=0xAF16,
-    ),
-}
 
 MODELS: Final[dict[str, Model]] = {
     "1050": Model(
         name="SmartLiving 1050", areas=10, zones=50, scenarios=30, physical_terminals=130,
         area_names=0x010000, zone_names=0x0100A0, scenario_names=0x011450,
         terminal_table=0x78FD, terminal_records=0x57D4, zone_records=0x5450, events=True,
-        event_capacity=500,
         scenario_records=0x73D8, scenario_record_size=8,
         verified=True,
     ),
@@ -199,21 +173,21 @@ MODELS: Final[dict[str, Model]] = {
         terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
         verified=False, config_base=0xFF0000, double_zones=True, extras=True,
-        event_capacity=1000, keypads=15,
+        keypads=15,
     ),
     "515": Model(
         name="SmartLiving 515", areas=5, zones=20, scenarios=30, physical_terminals=70,
         area_names=0x010000, zone_names=0x0100A0, scenario_names=0x011450,
         terminal_table=0x4595, terminal_records=0x306F, zone_records=0x2F07,
         scenario_records=0x42BF, scenario_record_size=5,
-        verified=False, names_bank=BANK_MAIN, event_base=0xEE5C, event_capacity=500, keypads=5,
+        verified=False, names_bank=BANK_MAIN, keypads=5,
     ),
     "505": Model(
         name="SmartLiving 505", areas=5, zones=10, scenarios=30, physical_terminals=40,
         area_names=0x010000, zone_names=0x0100A0, scenario_names=0x011450,
         terminal_table=0x3DE0, terminal_records=0x2971, zone_records=0x28BD,
         scenario_records=0x3B0A, scenario_record_size=5,
-        verified=False, names_bank=BANK_MAIN, event_base=0xEE5C, event_capacity=500, keypads=5,
+        verified=False, names_bank=BANK_MAIN, keypads=5,
     ),
 }
 

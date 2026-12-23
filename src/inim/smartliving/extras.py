@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # keypads present: bit mask (2 bytes) at config base + 0x0A
-KEYPAD_MASK_OFFSET = 0x000A
 KEYPAD_NAMES_OFFSET = 0x1590        # bank 1, 16 bytes each
 KEYPADS = 15
 
@@ -18,80 +17,9 @@ TIMER_NAMES_OFFSET = 0x2530         # bank 1, 16 bytes each
 TIMERS = 20
 TIMERS_ACTIVE_ADDRESS = 0x000E32    # 3 bytes, bit = timer - 1
 TIMERS_ENABLED_OFFSET = 0xF6A9      # 3 bytes, bit = timer - 1
-# Per model and firmware generation, from SmartLeague's memory maps
-# (Centrale5.dll: maps_510 for firmware 5.1x, maps_600 for 6.x; the maps of
-# Centrale7.dll differ from the real 10100 6.07: thermostats, event log). The 6.x map
-# gives for the 10100 the addresses read on Lorenzo's 10100 6.07 above; the
-# 5.1x map gives for the 1050 the tables found on his 1050 5.11 (terminal
-# table 0x69B3, terminal records 0x489E, zone records 0x451A, scenario
-# records 0x648E). Keys: timers (count, "stato_timers_rt" in RAM,
-# "eep_user_timer_enable" from the configuration base; masks of
-# ceil(count / 8) bytes), names ("fixed": the offsets above, "pointers": the
-# name pointers at 0x4014, "k_sw_str_*", from the configuration base),
-# thermostat programs (bank, offset from the configuration base,
-# "eep_prg_termostato"), the RAM masks of missing and tampered peripherals,
-# and whether the panel status ("Stato centrale") and Nexus pages are known.
-_MISSING_6 = {"reader": (0x0D02, 4), "expansion": (0x0D06, 6), "keypad": (0x0D0C, 2), "siren": (0x0D0E, 2)}
-_TAMPER_6 = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A, 2), "siren": (0x0D30, 2)}
-_MISSING_5 = {"reader": (0x0D00, 4), "expansion": (0x0D04, 6), "keypad": (0x0D0A, 2), "siren": (0x0D0C, 2)}
-_TAMPER_5 = {"reader": (0x0D18, 4), "expansion": (0x0D12, 6), "keypad": (0x0D26, 2), "siren": (0x0D2C, 2)}
-# Also from the same maps and from SmartLeague's InizializzaVariabili_6 /
-# _51 (record sizes) and LeggiCodici51, LeggiChiavi20, LeggiTimer_600,
-# LeggiModiInserimento20: codes (count, record size,
-# "eep_prg_codici", "eep_user_code_enable"), keys (count, record size, "eep_prg_chiavi",
-# "eep_chiavi_abilitate", "eep_chiavi_programmate"), timer programs
-# ("eep_prg_timers", record size); offsets from the configuration base.
-# The record sizes match the gaps between the tables of each map.
-LAYOUTS = {
-    ("SmartLiving 10100", 6): dict(
-        timers=(20, 0x0E32, 0xF6A9), names="fixed", thermostat=(1, 0x8400),
-        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=True,
-        codes=(100, 65, 0xA731, 0xF69C), keys=(150, 12, 0xC117, 0xF647, 0xCF18),
-        timer_program=(0x9583, 178),
-    ),
-    ("SmartLiving 1050", 6): dict(
-        timers=(10, 0x0DA4, 0xF42C), names="pointers", thermostat=(1, 0x8400),
-        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
-        codes=(50, 59, 0x632C, 0xF425), keys=(100, 12, 0x6F28, 0xF3EB, 0x78A6),
-        timer_program=(0x5A32, 178),
-    ),
-    ("SmartLiving 515", 6): dict(
-        timers=(10, 0x0D6E, 0x64CC), names="pointers", thermostat=(0, 0x6B00),
-        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
-        codes=(30, 55, 0x3987, 0x64C8), keys=(50, 12, 0x4067, 0x64AA, 0x4544),
-        timer_program=(0x3165, 178),
-    ),
-    ("SmartLiving 505", 6): dict(
-        timers=(10, 0x0D54, 0x64C5), names="pointers", thermostat=(0, 0x6B00),
-        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
-        codes=(30, 54, 0x31F2, 0x64C1), keys=(50, 12, 0x38B2, 0x64A3, 0x3D8F),
-        timer_program=(0x29EF, 178),
-    ),
-    ("SmartLiving 10100", 5): dict(
-        timers=(20, 0x0E26, 0xDD29), names="pointers", thermostat=(1, 0x8000),
-        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        codes=(100, 65, 0x8E28, 0xDD1C), keys=(150, 12, 0xA80E, 0xDCC7, 0xB60F),
-        timer_program=(0x7CA2, 176),
-    ),
-    ("SmartLiving 1050", 5): dict(
-        timers=(10, 0x0D9E, 0xD22C), names="pointers", thermostat=(0, 0x7740),
-        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        codes=(50, 59, 0x53E2, 0xD225), keys=(100, 12, 0x5FDE, 0xD1EB, 0x695C),
-        timer_program=(0x4AFC, 176),
-    ),
-    ("SmartLiving 515", 5): dict(
-        timers=(10, 0x0D68, 0x5DCC), names="pointers", thermostat=(0, 0x7740),
-        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        codes=(30, 55, 0x3118, 0x5DC8), keys=(50, 12, 0x37F8, 0x5DAA, 0x3CD5),
-        timer_program=(0x290A, 176),
-    ),
-    ("SmartLiving 505", 5): dict(
-        timers=(10, 0x0D4E, 0x5DC5), names="pointers", thermostat=(0, 0x7740),
-        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        codes=(30, 54, 0x2A9B, 0x5DC1), keys=(50, 12, 0x315B, 0x5DA3, 0x3638),
-        timer_program=(0x22AC, 176),
-    ),
-}
+# The addresses per model and firmware are in maps.py. The names of the
+# 10100 6.x are at the fixed offsets here, elsewhere where the pointers at
+# 0x4014 say.
 # names of codes and keys on the 10100 (fixed, between the zone and reader
 # names, and the expansion and phone-number names)
 CODE_NAMES_OFFSET = 0x0D70
@@ -228,8 +156,8 @@ def parse_code(code_id: int, name: str, raw: bytes, enabled: bool, areas: int) -
 
 
 def parse_key(key_id: int, name: str, raw: bytes, enabled: bool, programmed: bool, areas: int) -> Key:
-    """12-byte key record: areas u16, 4 keys (2 bytes each), options, timer."""
-    return Key(key_id, name, enabled, programmed, area_mask(raw, areas), _timer_ref(raw[11]))
+    """Key record: areas u16, 4 keys (2 bytes each; one on 1.0), options, timer."""
+    return Key(key_id, name, enabled, programmed, area_mask(raw, areas), _timer_ref(raw[-1]))
 
 
 def hhmm(hour: int, minute: int) -> str | None:
@@ -239,79 +167,93 @@ def hhmm(hour: int, minute: int) -> str | None:
     return f"{hour:02d}:{minute:02d}"
 
 
-TIMER_DAY_LENGTH = 8      # h_on, h_on2, h_off, h_off2, min_on, min_on2, min_off, min_off2
 TIMER_DAYS = 7
 TIMER_EXCEPTION_LENGTH = 8  # month/day start, month/day stop, h_on, min_on, h_off, min_off
 TIMER_EXCEPTIONS = 15
 
 
+@dataclass(frozen=True)
+class TimerFormat:
+    """A timer record: 7 days, the exceptions, on 6.x the areas."""
+    slots: int          # on/off slots per day
+    day_length: int
+    exceptions: int
+
+
+# by record size. Two slots (5.x and 6.x): h_on, h_on2, h_off, h_off2,
+# min_on, min_on2, min_off, min_off2 (LeggiTimer_500/_600); one slot (up to
+# 4.x): h_on, min_on, h_off, min_off (LeggiTimer_100_400).
+TIMER_FORMATS = {
+    178: TimerFormat(2, 8, 15), 176: TimerFormat(2, 8, 15),
+    148: TimerFormat(1, 4, 15), 68: TimerFormat(1, 4, 5),
+}
+
+
 def parse_timer_program(timer_id: int, raw: bytes, areas: int) -> TimerProgram:
+    fmt = TIMER_FORMATS[len(raw)]
     days = {}
     for day in range(TIMER_DAYS):
-        b = raw[day * TIMER_DAY_LENGTH:(day + 1) * TIMER_DAY_LENGTH]
-        days[day] = ((hhmm(b[0], b[4]), hhmm(b[2], b[6])), (hhmm(b[1], b[5]), hhmm(b[3], b[7])))
+        b = raw[day * fmt.day_length:(day + 1) * fmt.day_length]
+        if fmt.slots == 2:
+            days[day] = ((hhmm(b[0], b[4]), hhmm(b[2], b[6])), (hhmm(b[1], b[5]), hhmm(b[3], b[7])))
+        else:
+            days[day] = ((hhmm(b[0], b[1]), hhmm(b[2], b[3])), (None, None))
     exceptions = []
-    base = TIMER_DAYS * TIMER_DAY_LENGTH
-    for n in range(TIMER_EXCEPTIONS):
+    base = TIMER_DAYS * fmt.day_length
+    for n in range(fmt.exceptions):
         b = raw[base + n * TIMER_EXCEPTION_LENGTH:base + (n + 1) * TIMER_EXCEPTION_LENGTH]
         # months 0-based (SmartLeague shows month + 1), 255 = empty
-        if len(b) < TIMER_EXCEPTION_LENGTH or b[0] > 11 or b[2] > 11 or not (1 <= b[1] <= 31 and 1 <= b[3] <= 31):
+        if b[0] > 11 or b[2] > 11 or not (1 <= b[1] <= 31 and 1 <= b[3] <= 31):
             continue
         exceptions.append(TimerException((b[0] + 1, b[1]), (b[2] + 1, b[3]), hhmm(b[4], b[5]), hhmm(b[6], b[7])))
-    end = base + TIMER_EXCEPTIONS * TIMER_EXCEPTION_LENGTH
+    end = base + fmt.exceptions * TIMER_EXCEPTION_LENGTH
     return TimerProgram(
         timer_id, days, tuple(exceptions), area_mask(raw[end:end + 2], areas) if len(raw) >= end + 2 else None,
     )
 
 
-def timer_day_bytes(slots: list[tuple[str | None, str | None]]) -> bytes:
-    """The 8 bytes of a day from up to two (on, off) slots ("HH:MM" or None)."""
+def _time_bytes(t: str | None) -> tuple[int, int]:
+    if t is None:
+        return 0xFF, 0xFF
+    h, m = (int(x) for x in t.split(":"))
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"bad time {t!r}")
+    return h, m
+
+
+def timer_day_bytes(slots: list[tuple[str | None, str | None]], fmt: TimerFormat = TIMER_FORMATS[178]) -> bytes:
+    """The bytes of a day from its (on, off) slots ("HH:MM" or None)."""
+    if len(slots) > fmt.slots:
+        raise ValueError(f"at most {fmt.slots} slot(s) per day on this panel")
     pairs = list(slots) + [(None, None)] * (2 - len(slots))
-    if len(pairs) != 2:
-        raise ValueError("at most two slots per day")
-    def split(t: str | None) -> tuple[int, int]:
-        if t is None:
-            return 0xFF, 0xFF
-        h, m = (int(x) for x in t.split(":"))
-        if not (0 <= h <= 23 and 0 <= m <= 59):
-            raise ValueError(f"bad time {t!r}")
-        return h, m
-    (h1, m1), (h1o, m1o) = split(pairs[0][0]), split(pairs[0][1])
-    (h2, m2), (h2o, m2o) = split(pairs[1][0]), split(pairs[1][1])
+    (h1, m1), (h1o, m1o) = (_time_bytes(t) for t in pairs[0])
+    if fmt.slots == 1:
+        return bytes([h1, m1, h1o, m1o])
+    (h2, m2), (h2o, m2o) = (_time_bytes(t) for t in pairs[1])
     return bytes([h1, h2, h1o, h2o, m1, m2, m1o, m2o])
 
 
-def timer_exceptions_bytes(items: list[TimerException]) -> bytes:
-    """The 15 exception records (120 bytes), empty ones 0xFF."""
-    if len(items) > TIMER_EXCEPTIONS:
-        raise ValueError(f"at most {TIMER_EXCEPTIONS} exceptions")
-    out = bytearray(b"\xff" * (TIMER_EXCEPTIONS * TIMER_EXCEPTION_LENGTH))
+def timer_exceptions_bytes(items: list[TimerException], count: int = TIMER_EXCEPTIONS) -> bytes:
+    """The exception records (15, or 5 on old firmware), empty ones 0xFF."""
+    if len(items) > count:
+        raise ValueError(f"at most {count} exceptions")
+    out = bytearray(b"\xff" * (count * TIMER_EXCEPTION_LENGTH))
     for n, e in enumerate(items):
         for month, day in (e.start, e.stop):
             if not (1 <= month <= 12 and 1 <= day <= 31):
                 raise ValueError(f"bad date {day}/{month}")
-        times = []
-        for t in (e.on, e.off):
-            if t is None:
-                times.append((0xFF, 0xFF))
-            else:
-                h, m = (int(x) for x in t.split(":"))
-                if not (0 <= h <= 23 and 0 <= m <= 59):
-                    raise ValueError(f"bad time {t!r}")
-                times.append((h, m))
         out[n * 8:(n + 1) * 8] = bytes([
-            e.start[0] - 1, e.start[1], e.stop[0] - 1, e.stop[1], *times[0], *times[1]])
+            e.start[0] - 1, e.start[1], e.stop[0] - 1, e.stop[1], *_time_bytes(e.on), *_time_bytes(e.off)])
     return bytes(out)
 
 
 # Line value of a terminal (SmartLeague LeggiValoreSoglia): int16 LE / 100,
-# shown as 100 when negative. Panel terminals at 0x0CD4 + 2 * physical
+# shown as 100 when negative. Panel terminals at "zone_values" + 2 * physical
 # index (bank 0); expansion terminals in the expansion's page at
 # 0x030416 + 2 * terminal (bank = expansion index), keypad terminals in the
 # keypad's page at 0x0204C4 + 2 * terminal (bank = keypad index). Physical
 # order: panel, expansions (5 each), keypads (2 each), as term_cent, term_exp
 # and term_tast in the maps.
-ZONE_VALUES_ADDRESS = 0x000CD4
 EXPANSION_VALUES_ADDRESS = 0x030416
 KEYPAD_VALUES_ADDRESS = 0x0204C4
 KEYPAD_TERMINALS = 2
@@ -451,10 +393,6 @@ def parse_panel_status(raw: bytes) -> PanelStatus | None:
 # configuration (offsets from the config base); missing and tampered: bit
 # masks in RAM (bank 0). Bit n = peripheral n + 1.
 PERIPHERAL_KINDS = ("reader", "keypad", "expansion", "siren")
-PRESENT_OFFSET = {"reader": (0x0000, 4), "expansion": (0x0004, 6), "keypad": (0x000A, 2), "siren": (0x000C, 2)}
-MISSING_ADDRESS = {"reader": (0x0D02, 4), "expansion": (0x0D06, 6), "keypad": (0x0D0C, 2), "siren": (0x0D0E, 2)}
-TAMPER_ADDRESS = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A, 2), "siren": (0x0D30, 2)}
-# names: bank 1, 16 bytes each, at config base + offset; at most this many
 NAMES_OFFSET = {"reader": 0x13B0, "keypad": 0x1590, "expansion": 0x1680, "siren": 0x26D0}
 MAX_COUNT = {"reader": 30, "keypad": 15, "expansion": 40, "siren": 10}
 # 7 bytes per device: bank = device index (0-based), address by kind:

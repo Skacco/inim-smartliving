@@ -57,11 +57,13 @@ def is_output_type(terminal_type: int) -> bool:
     return terminal_type in TERMINAL_OUTPUT_TYPES
 
 
-def parse_zone_areas(raw: bytes, count: int, areas: int) -> dict[int, frozenset[int]]:
+def parse_zone_areas(
+    raw: bytes, count: int, areas: int, record_size: int = ZONE_RECORD_SIZE
+) -> dict[int, frozenset[int]]:
     """Logical terminal (1-based) -> areas (1-based) from the 9-byte records."""
     result = {}
-    for i in range(min(count, len(raw) // ZONE_RECORD_SIZE)):
-        offset = i * ZONE_RECORD_SIZE
+    for i in range(min(count, len(raw) // record_size)):
+        offset = i * record_size
         mask = raw[offset] | (raw[offset + 1] << 8)
         result[i + 1] = frozenset(a + 1 for a in range(areas) if mask >> a & 1)
     return result

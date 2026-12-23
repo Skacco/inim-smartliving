@@ -6,10 +6,7 @@ import re
 from dataclasses import replace
 
 from .const import (
-    MODELS,
     NAME_LENGTH,
-    NAMES_BASE_5X,
-    TABLES_5X,
     ARM_ADDRESS,
     AREAS_STATUS_ADDRESS,
     COMMAND_RESULT_BAD_PIN,
@@ -39,7 +36,6 @@ from .const import (
     TERMINAL_RECORD_SIZE,
     TERMINAL_TYPE_DOUBLE_ZONE,
     DOUBLE_ZONE_INDEX_FLAG,
-    ZONE_RECORD_SIZE,
     ZONES_ALARM_MEMORY_ADDRESS,
     ZONES_ALARM_MEMORY_LENGTH,
     ZONES_ENABLED_ADDRESS,
@@ -81,6 +77,7 @@ from .commands import (
     scenario_payload,
 )
 from . import extras
+from .maps import MAPS, firmware_family
 from .const import Model
 from .protocol import Protocol, SmartLivingCommandError, SmartLivingError
 
@@ -169,46 +166,37 @@ class Client:
         return self._configuration
 
     async def _adapt_layout(self, model: Model, firmware: str = "") -> Model:
-        """The model as this panel's firmware lays its memory out.
+        """The model as this panel's firmware lays its memory out: the tables
+        of its firmware family (maps.MAPS), names where the pointers at
+        0x4014 say, as SmartLeague.
 
-        The name pointers at 0x4014 start at 0 on the firmware the models were
-        read on (1050 6.08, 10100 6.07). On a 1050 firmware 5.11 they start at
-        0x8100 and the names sit at 0xFF0000 + pointer (NAMES_BASE_5X).
-        """
+        Through a SmartLAN/G the configuration starts at 0xFF0000 (10100
+        6.07, 1050 5.11 and 6.09), through a SmartLAN/SI at 0x010000
+        (1050 6.08)."""
+        base = ALT_CONFIG_BASE if self._protocol.smartlan_g else CONFIG_BASE
         pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
-        first = parse_name_pointer(pointers, 0)
-        if firmware.startswith("6.") and model.names_bank == BANK_MAIN:
-            # 505/515: the names are where the pointers say
-            return self._names_from_pointers(await self._adapt_base(model), pointers)
-        if not first:
-            return await self._adapt_base(model)
-        self._protocol._log.debug("firmware 5.x layout: names at %#x", NAMES_BASE_5X + first)
-        model = replace(model, names_base_5x=NAMES_BASE_5X, events=False, extras=False, double_zones=False)
-        # SmartLeague has other tables for 5.0 and older
-        tables = TABLES_5X.get(model.name) if firmware.startswith("5.1") else None
+        family = firmware_family(firmware)
+        tables = MAPS.get((model.name, family))
         if tables is None:
-            return model
-        return self._names_from_pointers(
-            replace(model, tables_5x=True, config_base=NAMES_BASE_5X, **tables), pointers)
+            self._protocol._log.warning("%s firmware %s: tables not known, names only", model.name, firmware)
+            return replace(
+                model, names_base_5x=base, events=False, extras=False, double_zones=False, verified=False,
+                names_bank=BANK_NAMES)
 
-    @staticmethod
-    def _names_from_pointers(model: Model, pointers: bytes) -> Model:
-        """Area, zone and scenario names from the pointers at 0x4014, 0x4016
-        and 0x4024, as SmartLeague."""
-        def at(address: int) -> int:
-            return model.config_base + parse_name_pointer(pointers, address - NAME_POINTERS_ADDRESS)
-        return replace(model, area_names=at(0x4014), zone_names=at(0x4016), scenario_names=at(0x4024))
+        def names(address: int, default: int) -> int:
+            pointer = parse_name_pointer(pointers, address - NAME_POINTERS_ADDRESS)
+            return base + (pointer or default - model.config_base)
 
-    async def _adapt_base(self, model: Model) -> Model:
-        """Through a SmartLAN/G the names and the configuration start at
-        0xFF0000 (10100 6.07, 1050 5.11 and 6.09, all read through a
-        SmartLAN/G); through a SmartLAN/SI at 0x010000 (1050 6.08)."""
-        if not self._protocol.smartlan_g or model.config_base == ALT_CONFIG_BASE:
-            return model
-        shift = ALT_CONFIG_BASE - model.config_base
+        first = base + parse_name_pointer(pointers, 0)
+        real = family == "6.0" or (model.name, family) == ("SmartLiving 1050", "5.1")
         return replace(
-            model, config_base=ALT_CONFIG_BASE, area_names=model.area_names + shift,
-            zone_names=model.zone_names + shift, scenario_names=model.scenario_names + shift,
+            model, family=family, config_base=base, area_names=first,
+            zone_names=names(0x4016, model.zone_names), scenario_names=names(0x4024, model.scenario_names),
+            names_bank=tables["names_bank"], events=model.events and family == "6.0",
+            verified=model.verified and real,
+            **{k: tables[k] for k in (
+                "zone_records", "zone_record_size", "terminal_records", "terminal_table",
+                "scenario_records", "scenario_record_size")},
         )
 
     async def _read_tables_5x(self, info: PanelInfo, model: Model) -> Configuration:
@@ -244,7 +232,7 @@ class Client:
         )
 
     async def _read_tables(self, info: PanelInfo, model: Model) -> Configuration:
-        if model.names_base_5x is not None and not model.tables_5x:
+        if model.names_base_5x is not None:
             return await self._read_tables_5x(info, model)
         area_names = await self._names(model.area_names, model.areas)
         # with double zones the name table holds the second zones too (+zones)
@@ -264,9 +252,10 @@ class Client:
         zone_areas: dict[int, frozenset[int]] = {}
         if model.zone_records is not None:
             zone_areas = parse_zone_areas(
-                await self._config(model.zone_records, model.zones * ZONE_RECORD_SIZE),
+                await self._config(model.zone_records, model.zones * model.zone_record_size),
                 model.zones,
                 model.areas,
+                model.zone_record_size,
             )
 
         zones: dict[int, Zone] = {}
@@ -324,15 +313,11 @@ class Client:
     # `extras`; see extras.py). Read only.
     # ------------------------------------------------------------------
     def _layout(self) -> dict | None:
-        """The extras layout of this panel (extras.LAYOUTS), or None."""
+        """The addresses of this panel (maps.MAPS), or None."""
         model = self._model
-        if model is None:
+        if model is None or model.names_base_5x is not None:
             return None
-        if model.tables_5x:
-            return extras.LAYOUTS.get((model.name, 5))
-        if model.names_base_5x is not None:   # 5.x tables not known: nothing
-            return None
-        return extras.LAYOUTS.get((model.name, 6))
+        return MAPS.get((model.name, model.family))
 
     def _extras_model(self) -> Model | None:
         return self._model if self._layout() is not None else None
@@ -344,23 +329,23 @@ class Client:
     @property
     def supports_thermostats(self) -> bool:
         layout = self._layout()
-        return layout is not None and layout.get("thermostats", True)
+        return layout is not None and layout["thermostat"] is not None
 
     @property
     def supports_radio(self) -> bool:
         layout = self._layout()
-        return layout is not None and layout.get("radio", True)
+        return layout is not None
 
     @property
     def supports_peripherals(self) -> bool:
         layout = self._layout()
-        return layout is not None and layout.get("peripherals", True)
+        return layout is not None
 
     @property
     def supports_panel_status(self) -> bool:
         """Panel status ("Stato centrale"), battery and Nexus pages."""
         layout = self._layout()
-        return bool(layout and layout["status"])
+        return layout is not None and self._model is not None and self._model.family == "6.0"
 
     async def _names_of(self, kind: str, fixed_offset: int, count: int) -> dict[int, str]:
         """Names of timers, keypads, ...: at the fixed offset (10100 6.x) or
@@ -368,7 +353,7 @@ class Client:
         model = self._model
         layout = self._layout()
         assert model is not None and layout is not None
-        if layout["names"] == "fixed":
+        if (model.name, model.family) == ("SmartLiving 10100", "6.0"):
             return await self._names(model.config_base + fixed_offset, count)
         pointers = await self._protocol.read(
             BANK_MAIN, NAME_POINTERS_ADDRESS, extras.NAME_POINTERS_END - NAME_POINTERS_ADDRESS)
@@ -470,7 +455,8 @@ class Client:
         names = await self._names_of("key", self._names_offset("key"), count)
         mask = (count + 7) // 8
         enabled = extras.bits(await self._config(enable_offset, mask))
-        programmed = extras.bits(await self._config(programmed_offset, mask))
+        # up to 5.0 there is no mask of the programmed keys: the enabled ones
+        programmed = enabled if programmed_offset is None else extras.bits(await self._config(programmed_offset, mask))
         raw = await self._config_chunks(offset, count * size)
         return {
             k: extras.parse_key(
@@ -503,9 +489,10 @@ class Client:
             raise ValueError(f"timer {timer} out of range")
         if not 0 <= weekday < extras.TIMER_DAYS:
             raise ValueError(f"weekday {weekday} out of range")
-        data = extras.timer_day_bytes(slots)
+        fmt = extras.TIMER_FORMATS[size]
+        data = extras.timer_day_bytes(slots, fmt)
         assert self._model is not None
-        address = self._model.config_base + offset + (timer - 1) * size + weekday * extras.TIMER_DAY_LENGTH
+        address = self._model.config_base + offset + (timer - 1) * size + weekday * fmt.day_length
         await self._write_bytes(address, data)
 
     async def set_timer_exceptions(self, timer: int, items: list[extras.TimerException]) -> None:
@@ -516,10 +503,11 @@ class Client:
         offset, size = layout["timer_program"]
         if not 1 <= timer <= count:
             raise ValueError(f"timer {timer} out of range")
-        data = extras.timer_exceptions_bytes(items)
+        fmt = extras.TIMER_FORMATS[size]
+        data = extras.timer_exceptions_bytes(items, fmt.exceptions)
         assert self._model is not None
         address = (self._model.config_base + offset + (timer - 1) * size
-                   + extras.TIMER_DAYS * extras.TIMER_DAY_LENGTH)
+                   + extras.TIMER_DAYS * fmt.day_length)
         await self._write_bytes(address, data)
 
     async def _config_chunks(self, offset: int, length: int) -> bytes:
@@ -540,7 +528,7 @@ class Client:
             return {}
         result: dict[int, float] = {}
         onboard = await self._protocol.read(
-            BANK_MAIN, extras.ZONE_VALUES_ADDRESS, 2 * extras.CENTRAL_TERMINALS)
+            BANK_MAIN, layout["zone_values"], 2 * extras.CENTRAL_TERMINALS)
         first_keypad = model.physical_terminals - extras.KEYPAD_TERMINALS * model.keypads
         missing = {}
         for kind in ("expansion", "keypad"):
@@ -577,7 +565,7 @@ class Client:
         model = self._extras_model()
         if model is None or not self.supports_thermostats:
             return {}
-        keypads = [k for k in sorted(extras.bits(await self._config(extras.KEYPAD_MASK_OFFSET, 2)))
+        keypads = [k for k in sorted(extras.bits(await self._config(*self._layout()["present"]["keypad"])))
                    if k <= extras.KEYPADS]
         if not keypads:
             return {}
@@ -611,7 +599,7 @@ class Client:
         elsewhere they follow SmartLeague (same block, same 0xFD write) and
         every write is read back."""
         layout = self._layout()
-        return bool(layout and layout.get("verified") and not self._model.tables_5x)
+        return bool(layout and (self._model.name, self._model.family) == ("SmartLiving 10100", "6.0"))
 
     async def set_thermostat_setpoint(self, keypad: int, temperature: float) -> None:
         """Set the manual setpoint of a keypad's thermostat (keypad 1-based)."""
@@ -751,13 +739,15 @@ class Client:
         if model is None or not self.supports_peripherals:
             return []
         result: list[extras.Peripheral] = []
+        layout = self._layout()
         for kind in extras.PERIPHERAL_KINDS:
-            offset, length = extras.PRESENT_OFFSET[kind]
+            if kind not in layout["present"]:      # sirens on the bus: from 3.0
+                continue
+            offset, length = layout["present"][kind]
             present = sorted(i for i in extras.bits(await self._config(offset, length))
                              if i <= extras.MAX_COUNT[kind])
             if not present:
                 continue
-            layout = self._layout()
             missing = extras.bits(await self._protocol.read(BANK_MAIN, *layout["missing"][kind]))
             tampered = extras.bits(await self._protocol.read(BANK_MAIN, *layout["tampered"][kind]))
             names = await self._names_of(kind, extras.NAMES_OFFSET[kind], max(present))
@@ -806,22 +796,35 @@ class Client:
         )
 
     async def read_events(self, count: int = 30) -> list[Event]:
-        """The newest `count` events, newest first. On models other than the
-        1050 the log address is assumed: check the result with
-        parsing.plausible_events before trusting it."""
+        """The newest `count` events, newest first. Read on a real 1050 and
+        10100 with firmware 6.x; elsewhere at SmartLeague's addresses
+        (LeggiLogger): check the result with parsing.plausible_events."""
         if self._model is None:
             await self.read_panel_info()
         model = self._model
-        if model is None or model.names_base_5x is not None:  # firmware 5.x log: not known yet
+        layout = self._layout()
+        if model is None or layout is None:
             return []
-        raw = await self._protocol.read(BANK_MAIN, EVENT_POINTER_ADDRESS, EVENT_POINTER_LENGTH)
-        pointer = raw[0] | (raw[1] << 8)
+        base, capacity = layout["events"]
+        if model.family == "6.0" and model.names_bank == BANK_NAMES:
+            raw = await self._protocol.read(BANK_MAIN, EVENT_POINTER_ADDRESS, EVENT_POINTER_LENGTH)
+            pointer, full = raw[0] | (raw[1] << 8), True
+        else:
+            # the next record to write, then whether the ring is full
+            address, size = layout["event_head"]
+            raw = await self._protocol.read(address >> 16, model.config_base + (address & 0xFFFF), 2 * size)
+            pointer = int.from_bytes(raw[:size], "little")
+            full = any(raw[size:2 * size])
+            if pointer > capacity:
+                return []
         events = []
         for back in range(count):
-            address = event_address(pointer, back, model.event_base, EVENT_LENGTH, model.event_capacity)
+            if not full and back >= pointer:
+                break
+            address = event_address(pointer, back, base & 0xFFFF, EVENT_LENGTH, capacity)
             if address is None:
                 break
-            data = await self._protocol.read(model.names_bank, model.config_base + address, EVENT_LENGTH)
+            data = await self._protocol.read(base >> 16, model.config_base + address, EVENT_LENGTH)
             if not any(data):
                 break
             events.append(parse_event(data, address, model.areas))
@@ -850,8 +853,8 @@ class Client:
             raise ValueError(f"zone {zone_id} is not programmed")
         # the second zone of a double terminal: the same physical index with
         # 0x100 added (as the Inim Home app sends it on a 10100)
-        # firmware 5.x: terminals known (1050 5.11), exclusion not tried yet
-        if zone.physical_index == NO_PHYSICAL_INDEX or (self._model is not None and self._model.names_base_5x is not None):
+        # (the same command on every firmware, SmartLeague EseguiComando)
+        if zone.physical_index == NO_PHYSICAL_INDEX:
             raise SmartLivingCommandError("zone exclusion is not supported on this firmware yet")
         index = zone.physical_index + (DOUBLE_ZONE_INDEX_FLAG if zone.double_of is not None else 0)
         await self._command(EXCLUDE_ADDRESS, exclude_payload(pin, index, excluded))

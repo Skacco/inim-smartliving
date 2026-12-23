@@ -19,8 +19,11 @@ them. An unexpected write can lock the panel until it is powered off.
 | Model | Status |
 |---|---|
 | SmartLiving 1050 / 1050L | read on real panels (firmware 6.08 and 5.11) |
-| SmartLiving 10100 / 10100L | read on a real panel (firmware 6.07); 5.1x from SmartLeague, not yet tested |
-| SmartLiving 515, 505 | firmware 6.0x and 5.1x from SmartLeague, not yet tested |
+| SmartLiving 10100 / 10100L | read on a real panel (firmware 6.07) |
+| SmartLiving 515, 505 | from SmartLeague, not yet tested |
+
+Firmware 1.0 to 5.1 on every model (505 from 2.1): addresses from SmartLeague
+(`maps.py`), read on a real panel only on the 1050 5.11.
 
 ## Usage
 
