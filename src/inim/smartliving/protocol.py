@@ -91,6 +91,20 @@ def write_request(address: int, payload: bytes) -> bytes:
 MEMORY_WRITE_OFFSET: Final[int] = 0x020000
 
 
+def eeprom_write_request(bank: int, address: int, payload: bytes) -> bytes:
+    """Write header + payload for the programming memory at its read address
+    (top byte 0xFF): SmartLeague writes timers and the code enable mask with
+    memory type 255 at the address it reads them from (ScriviTimer_600,
+    ScriviUserCodeEnabled; smartliving.dll puts the type in the third byte).
+    One byte at a time."""
+    if address >> 16 != 0xFF:
+        raise ValueError(f"{address:#x} is not in the configuration memory")
+    if len(payload) != 1:
+        raise ValueError("one byte at a time")
+    header = bytes([WRITE, bank]) + address.to_bytes(3, "big") + bytes([0x00, len(payload)])
+    return header + bytes([checksum(header)]) + payload
+
+
 def memory_write_request(bank: int, address: int, payload: bytes) -> bytes:
     """Write header + payload for configuration memory (`address` as read)."""
     if address >> 16 != 0xFF:
@@ -231,6 +245,16 @@ class Protocol:
         one byte). Never retried.
         """
         request = memory_write_request(bank, address, payload)
+        async with self._lock:
+            ack = await self._exchange(request, 1)
+        if ack[0] != checksum(payload):
+            raise SmartLivingCommandError(
+                f"write {bank:02x}:{address:06x}: ack {ack[0]:#04x}, expected {checksum(payload):#04x}")
+
+    async def write_eeprom(self, bank: int, address: int, payload: bytes) -> None:
+        """Write the programming memory at its read address (see
+        eeprom_write_request). Never retried."""
+        request = eeprom_write_request(bank, address, payload)
         async with self._lock:
             ack = await self._exchange(request, 1)
         if ack[0] != checksum(payload):

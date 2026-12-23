@@ -294,6 +294,11 @@ class Client:
                 state_bit=model.zones + j, fixed=True,
             )
 
+        # an output number the panel does not have is no output (VerificaUscita)
+        scenarios = {
+            sid: sc if sc.output is None or sc.output in outputs else replace(sc, output=None)
+            for sid, sc in scenarios.items()
+        }
         return Configuration(
             info=info,
             area_names=area_names,
@@ -381,26 +386,156 @@ class Client:
     async def set_timer_enabled(self, timer: int, enabled: bool) -> None:
         """Enable or disable a timer (1-based): its bit in the user timer
         mask ("eep_user_timer_enable", the one read_timers reads), written
-        with the configuration-memory write of the thermostats and read back.
-        SmartLeague and the app do not write it: the keypad does."""
-        model = self._extras_model()
-        layout = self._layout()
-        if model is None or model.config_base != 0xFF0000:
-            raise SmartLivingCommandError("timer enable not supported on this panel")
+        like the code enable mask next to it (SmartLeague's
+        ScriviUserCodeEnabled: type 255 at the read address), read back."""
+        layout = self._writable("timers")
         count, _, enabled_offset = layout["timers"]
         if not 1 <= timer <= count:
             raise ValueError(f"timer {timer} out of range")
-        address = model.config_base + enabled_offset + (timer - 1) // 8
-        bit = 1 << ((timer - 1) % 8)
+        await self._set_mask_bit(enabled_offset, timer, enabled)
+
+    async def _write_bytes(self, address: int, data: bytes) -> None:
+        """Programming memory write as SmartLeague does it (type 255, at the
+        read address), one byte at a time, each read back; bytes already
+        holding the value are skipped."""
+        current = await self._protocol.read(BANK_MAIN, address, len(data))
+        for i, value in enumerate(data):
+            if i < len(current) and current[i] == value:
+                continue
+            await self._protocol.write_eeprom(BANK_MAIN, address + i, bytes([value]))
+            back = await self._protocol.read(BANK_MAIN, address + i, 1)
+            if not back or back[0] != value:
+                raise SmartLivingCommandError(
+                    f"write {address + i:06x}: read back {back[0] if back else None}, expected {value}")
+
+    async def _set_mask_bit(self, offset: int, index: int, on: bool) -> None:
+        model = self._extras_model()
+        assert model is not None
+        address = model.config_base + offset + (index - 1) // 8
+        bit = 1 << ((index - 1) % 8)
         current = (await self._protocol.read(BANK_MAIN, address, 1))[0]
-        new = current | bit if enabled else current & ~bit
-        if new == current:
-            return
-        await self._protocol.write_memory(BANK_MAIN, address, bytes([new]))
-        back = await self._protocol.read(BANK_MAIN, address, 1)
-        if not back or back[0] != new:
-            raise SmartLivingCommandError(
-                f"timer enable write {address:06x}: read back {back[0] if back else None}, expected {new}")
+        new = current | bit if on else current & ~bit
+        if new != current:
+            await self._write_bytes(address, bytes([new]))
+
+    def _writable(self, feature: str) -> dict:
+        layout = self._layout()
+        model = self._model
+        if layout is None or feature not in layout or model is None or model.config_base != 0xFF0000:
+            raise SmartLivingCommandError(f"{feature} not supported on this panel")
+        return layout
+
+    @property
+    def supports_codes(self) -> bool:
+        layout = self._layout()
+        return bool(layout and "codes" in layout)
+
+    @property
+    def supports_timer_programs(self) -> bool:
+        layout = self._layout()
+        return bool(layout and "timer_program" in layout)
+
+    def _names_offset(self, kind: str) -> int:
+        return {"code": extras.CODE_NAMES_OFFSET, "key": extras.KEY_NAMES_OFFSET}[kind]
+
+    async def read_codes(self) -> dict[int, extras.Code]:
+        """{code: Code}: name, enabled, areas, timer. PINs are not read."""
+        layout = self._layout()
+        model = self._model
+        if not layout or "codes" not in layout or model is None:
+            return {}
+        count, size, offset, enable_offset = layout["codes"]
+        names = await self._names_of("code", self._names_offset("code"), count)
+        enabled = extras.bits(await self._config(enable_offset, (count + 7) // 8))
+        raw = await self._config_chunks(offset, count * size)
+        return {
+            c: extras.parse_code(c, names.get(c, ""), raw[(c - 1) * size:c * size], c in enabled, model.areas)
+            for c in range(1, count + 1) if len(raw) >= c * size
+        }
+
+    async def read_keys(self) -> dict[int, extras.Key]:
+        """{key: Key}: name, enabled, programmed, areas, timer."""
+        layout = self._layout()
+        model = self._model
+        if not layout or "keys" not in layout or model is None:
+            return {}
+        count, size, offset, enable_offset, programmed_offset = layout["keys"]
+        names = await self._names_of("key", self._names_offset("key"), count)
+        mask = (count + 7) // 8
+        enabled = extras.bits(await self._config(enable_offset, mask))
+        programmed = extras.bits(await self._config(programmed_offset, mask))
+        raw = await self._config_chunks(offset, count * size)
+        return {
+            k: extras.parse_key(
+                k, names.get(k, ""), raw[(k - 1) * size:k * size], k in enabled, k in programmed, model.areas)
+            for k in range(1, count + 1) if len(raw) >= k * size
+        }
+
+    async def read_timer_programs(self) -> dict[int, extras.TimerProgram]:
+        """{timer: TimerProgram}: two on/off slots per weekday, exceptions, areas."""
+        layout = self._layout()
+        model = self._model
+        if not layout or "timer_program" not in layout or model is None:
+            return {}
+        count = layout["timers"][0]
+        offset, size = layout["timer_program"]
+        raw = await self._config_chunks(offset, count * size)
+        return {
+            t: extras.parse_timer_program(t, raw[(t - 1) * size:t * size], model.areas)
+            for t in range(1, count + 1) if len(raw) >= t * size
+        }
+
+    async def set_timer_day(self, timer: int, weekday: int, slots: list[tuple[str | None, str | None]]) -> None:
+        """Set a weekday (0 = Sunday ... 6 = Saturday) of a timer to up to two
+        (on, off) slots, "HH:MM" or None. Written as ScriviTimer_600 does
+        (type 255 at the read address), byte by byte, each read back."""
+        layout = self._writable("timer_program")
+        count = layout["timers"][0]
+        offset, size = layout["timer_program"]
+        if not 1 <= timer <= count:
+            raise ValueError(f"timer {timer} out of range")
+        if not 0 <= weekday < extras.TIMER_DAYS:
+            raise ValueError(f"weekday {weekday} out of range")
+        data = extras.timer_day_bytes(slots)
+        assert self._model is not None
+        address = self._model.config_base + offset + (timer - 1) * size + weekday * extras.TIMER_DAY_LENGTH
+        await self._write_bytes(address, data)
+
+    async def _config_chunks(self, offset: int, length: int) -> bytes:
+        """A configuration read split in reads of at most 200 bytes."""
+        data = bytearray()
+        while len(data) < length:
+            data += await self._config(offset + len(data), min(200, length - len(data)))
+        return bytes(data)
+
+    async def read_zone_values(self) -> dict[int, float]:
+        """{zone: line value %} of the zones on the panel's own terminals and
+        on expansions (SmartLeague LeggiValoreSoglia)."""
+        config = self._configuration
+        if config is None or self._layout() is None:
+            return {}
+        result: dict[int, float] = {}
+        onboard = await self._protocol.read(
+            BANK_MAIN, extras.ZONE_VALUES_ADDRESS, 2 * extras.CENTRAL_TERMINALS)
+        pages: dict[int, bytes | None] = {}
+        for zone_id, zone in config.zones.items():
+            index = zone.physical_index
+            if zone.double_of is not None or index < 0:
+                continue
+            if index < extras.CENTRAL_TERMINALS:
+                result[zone_id] = extras.line_value(onboard[2 * index:2 * index + 2])
+                continue
+            bank, slot = divmod(index - extras.CENTRAL_TERMINALS, extras.EXPANSION_TERMINALS)
+            if bank not in pages:
+                try:
+                    pages[bank] = await self._protocol.read(
+                        bank, extras.EXPANSION_VALUES_ADDRESS, 2 * extras.EXPANSION_TERMINALS)
+                except (SmartLivingError, ValueError):
+                    pages[bank] = None
+            page = pages[bank]
+            if page is not None and len(page) >= 2 * slot + 2:
+                result[zone_id] = extras.line_value(page[2 * slot:2 * slot + 2])
+        return result
 
     async def read_thermostats(self) -> dict[int, extras.Thermostat]:
         """{keypad: Thermostat} for the keypads with a thermostat."""

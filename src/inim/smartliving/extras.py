@@ -34,22 +34,39 @@ _MISSING_6 = {"reader": (0x0D02, 4), "expansion": (0x0D06, 6), "keypad": (0x0D0C
 _TAMPER_6 = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A, 2), "siren": (0x0D30, 2)}
 _MISSING_5 = {"reader": (0x0D00, 4), "expansion": (0x0D04, 6), "keypad": (0x0D0A, 2), "siren": (0x0D0C, 2)}
 _TAMPER_5 = {"reader": (0x0D18, 4), "expansion": (0x0D12, 6), "keypad": (0x0D26, 2), "siren": (0x0D2C, 2)}
+# Also from the same maps and from SmartLeague's InizializzaVariabili_6 /
+# _51 (record sizes) and LeggiCodici51, LeggiChiavi20, LeggiTimer_600,
+# LeggiModiInserimento20: codes (count, record size, "eep_prg_codici",
+# "eep_user_code_enable"), keys (count, record size, "eep_prg_chiavi",
+# "eep_chiavi_abilitate", "eep_chiavi_programmate"), timer programs
+# ("eep_prg_timers", record size); offsets from the configuration base.
+# The record sizes match the gaps between the tables of each map.
 LAYOUTS = {
     ("SmartLiving 10100", 6): dict(
         timers=(20, 0x0E32, 0xF6A9), names="fixed", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=True,
+        codes=(100, 65, 0xA731, 0xF69C), keys=(150, 12, 0xC117, 0xF647, 0xCF18),
+        timer_program=(0x9583, 178),
     ),
     ("SmartLiving 1050", 6): dict(
         timers=(10, 0x0DA4, 0xF42C), names="pointers", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
+        codes=(50, 59, 0x632C, 0xF425), keys=(100, 12, 0x6F28, 0xF3EB, 0x78A6),
+        timer_program=(0x5A32, 178),
     ),
     ("SmartLiving 1050", 5): dict(
         timers=(10, 0x0D9E, 0xD22C), names="pointers", thermostat=(0, 0x7740),
         missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
+        codes=(50, 59, 0x53E2, 0xD225), keys=(100, 12, 0x5FDE, 0xD1EB, 0x695C),
+        timer_program=(0x4AFC, 176),
     ),
 }
+# names of codes and keys on the 10100 (fixed, between the zone and reader
+# names, and the expansion and phone-number names)
+CODE_NAMES_OFFSET = 0x0D70
+KEY_NAMES_OFFSET = 0x1900
 # name pointers (k_sw_str_*), 2 bytes each, from 0x4014
-NAME_POINTER = {"reader": 0x401A, "keypad": 0x401C, "expansion": 0x401E, "timer": 0x4026, "siren": 0x402E}
+NAME_POINTER = {"code": 0x4018, "key": 0x4020, "reader": 0x401A, "keypad": 0x401C, "expansion": 0x401E, "timer": 0x4026, "siren": 0x402E}
 NAME_POINTERS_END = 0x4030
 
 # per keypad (bank = keypad - 1)
@@ -96,6 +113,44 @@ class Timer:
 
 
 @dataclass(frozen=True)
+class Code:
+    """A user code (its PIN is never read)."""
+    code_id: int        # 1-based
+    name: str
+    enabled: bool
+    areas: frozenset[int]
+    timer: int | None   # timer that enables it (1-based), None: none
+
+
+@dataclass(frozen=True)
+class Key:
+    key_id: int         # 1-based
+    name: str
+    enabled: bool
+    programmed: bool
+    areas: frozenset[int]
+    timer: int | None
+
+
+@dataclass(frozen=True)
+class TimerProgram:
+    """A timer's program: per weekday (0 = Sunday ... 6 = Saturday) two
+    on/off slots ("HH:MM" or None), up to 15 exceptions, the areas."""
+    timer_id: int
+    days: dict[int, tuple[tuple[str | None, str | None], tuple[str | None, str | None]]]
+    exceptions: tuple[TimerException, ...]
+    areas: frozenset[int] | None
+
+
+@dataclass(frozen=True)
+class TimerException:
+    start: tuple[int, int]      # (month, day)
+    stop: tuple[int, int]
+    on: str | None
+    off: str | None
+
+
+@dataclass(frozen=True)
 class Thermostat:
     keypad: int         # 1-based
     name: str           # the keypad's name
@@ -124,6 +179,87 @@ class Nexus:
 def bits(raw: bytes) -> set[int]:
     """1-based numbers of the bits set."""
     return {i * 8 + b + 1 for i, v in enumerate(raw) for b in range(8) if v >> b & 1}
+
+
+def area_mask(raw: bytes, areas: int) -> frozenset[int]:
+    value = int.from_bytes(raw[:2], "little")
+    return frozenset(a for a in range(1, areas + 1) if value >> (a - 1) & 1)
+
+
+def _timer_ref(value: int) -> int | None:
+    return value if 1 <= value <= TIMERS else None
+
+
+def parse_code(code_id: int, name: str, raw: bytes, enabled: bool, areas: int) -> Code:
+    """59/65-byte code record: areas u16, menus u16, 12 function keys and 10
+    generic keys (2 bytes each), options, timer, output masks, user type."""
+    return Code(code_id, name, enabled, area_mask(raw, areas), _timer_ref(raw[49]))
+
+
+def parse_key(key_id: int, name: str, raw: bytes, enabled: bool, programmed: bool, areas: int) -> Key:
+    """12-byte key record: areas u16, 4 keys (2 bytes each), options, timer."""
+    return Key(key_id, name, enabled, programmed, area_mask(raw, areas), _timer_ref(raw[11]))
+
+
+def hhmm(hour: int, minute: int) -> str | None:
+    """SmartLeague shows 255 as empty."""
+    if hour > 23 or minute > 59:
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+TIMER_DAY_LENGTH = 8      # h_on, h_on2, h_off, h_off2, min_on, min_on2, min_off, min_off2
+TIMER_DAYS = 7
+TIMER_EXCEPTION_LENGTH = 8  # month/day start, month/day stop, h_on, min_on, h_off, min_off
+TIMER_EXCEPTIONS = 15
+
+
+def parse_timer_program(timer_id: int, raw: bytes, areas: int) -> TimerProgram:
+    days = {}
+    for day in range(TIMER_DAYS):
+        b = raw[day * TIMER_DAY_LENGTH:(day + 1) * TIMER_DAY_LENGTH]
+        days[day] = ((hhmm(b[0], b[4]), hhmm(b[2], b[6])), (hhmm(b[1], b[5]), hhmm(b[3], b[7])))
+    exceptions = []
+    base = TIMER_DAYS * TIMER_DAY_LENGTH
+    for n in range(TIMER_EXCEPTIONS):
+        b = raw[base + n * TIMER_EXCEPTION_LENGTH:base + (n + 1) * TIMER_EXCEPTION_LENGTH]
+        if len(b) < TIMER_EXCEPTION_LENGTH or not (1 <= b[0] <= 12 and 1 <= b[1] <= 31):
+            continue
+        exceptions.append(TimerException((b[0], b[1]), (b[2], b[3]), hhmm(b[4], b[5]), hhmm(b[6], b[7])))
+    end = base + TIMER_EXCEPTIONS * TIMER_EXCEPTION_LENGTH
+    return TimerProgram(
+        timer_id, days, tuple(exceptions), area_mask(raw[end:end + 2], areas) if len(raw) >= end + 2 else None,
+    )
+
+
+def timer_day_bytes(slots: list[tuple[str | None, str | None]]) -> bytes:
+    """The 8 bytes of a day from up to two (on, off) slots ("HH:MM" or None)."""
+    pairs = list(slots) + [(None, None)] * (2 - len(slots))
+    if len(pairs) != 2:
+        raise ValueError("at most two slots per day")
+    def split(t: str | None) -> tuple[int, int]:
+        if t is None:
+            return 0xFF, 0xFF
+        h, m = (int(x) for x in t.split(":"))
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise ValueError(f"bad time {t!r}")
+        return h, m
+    (h1, m1), (h1o, m1o) = split(pairs[0][0]), split(pairs[0][1])
+    (h2, m2), (h2o, m2o) = split(pairs[1][0]), split(pairs[1][1])
+    return bytes([h1, h2, h1o, h2o, m1, m2, m1o, m2o])
+
+
+# Line value of a terminal (SmartLeague LeggiValoreSoglia): int16 LE / 100,
+# shown as 100 when negative. Panel terminals at 0x0CD4 + 2 * physical
+# index (bank 0); expansion terminals in the expansion's page at
+# 0x030416 + 2 * terminal (bank = expansion index).
+ZONE_VALUES_ADDRESS = 0x000CD4
+EXPANSION_VALUES_ADDRESS = 0x030416
+
+
+def line_value(raw: bytes) -> float:
+    value = int.from_bytes(raw[:2], "little", signed=True) / 100
+    return 100.0 if value < 0 else round(value, 2)
 
 
 def setpoint(value: int) -> float | None:

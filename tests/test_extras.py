@@ -140,8 +140,8 @@ def test_timer_enable_writes_one_bit_and_reads_back():
             self.mem = {0xFFF6A9 + 1: 0b0000_0001}
             self.writes = []
         async def read(self, bank, address, length):
-            return bytes([self.mem.get(address, 0)])
-        async def write_memory(self, bank, address, payload):
+            return bytes(self.mem.get(address + i, 0) for i in range(length))
+        async def write_eeprom(self, bank, address, payload):
             self.writes.append((bank, address, payload))
             self.mem[address] = payload[0]
 
@@ -152,3 +152,113 @@ def test_timer_enable_writes_one_bit_and_reads_back():
     assert c._protocol.writes == [(0, 0xFFF6AA, bytes([0b0000_0011]))]
     asyncio.run(c.set_timer_enabled(10, True))        # already on: nothing written
     assert len(c._protocol.writes) == 1
+
+
+def _fake_client(mem, model_name="SmartLiving 1050", areas=10):
+    from types import SimpleNamespace
+    from inim.smartliving.client import Client
+
+    class P:
+        def __init__(self):
+            self.mem = dict(mem)
+            self.writes = []
+        async def read(self, bank, address, length):
+            return bytes(self.mem.get((bank, address + i), 0) for i in range(length))
+        async def write_eeprom(self, bank, address, payload):
+            self.writes.append((bank, address, payload))
+            self.mem[(bank, address)] = payload[0]
+
+    c = Client.__new__(Client)
+    c._protocol = P()
+    c._model = SimpleNamespace(
+        config_base=0xFF0000, tables_5x=False, names_base_5x=None, name=model_name, areas=areas)
+    c._configuration = None
+    return c
+
+
+def _put(mem, bank, address, data):
+    for i, b in enumerate(data):
+        mem[(bank, address + i)] = b
+
+
+def test_codes_and_keys_1050_6x():
+    import asyncio
+    mem = {}
+    # name pointers: codes at 0x06E0, keys at 0x0D20 (as on a 1050 6.09)
+    _put(mem, 0, 0x4014, bytes.fromhex("0000a000e006000a400be00b200d6013501430160017") + bytes(6))
+    _put(mem, 1, 0xFF06E0, b"MARIO".ljust(16) + b"ANNA".ljust(16))
+    _put(mem, 1, 0xFF0D20, b"CHIAVE ROSSA".ljust(16))
+    code1 = bytes([0b101, 0, 0, 0]) + bytes(44) + bytes([0, 3]) + bytes(9)      # areas 1,3; timer 3
+    code2 = bytes([0b10, 0]) + bytes(57)
+    _put(mem, 0, 0xFF632C, code1 + code2)
+    _put(mem, 0, 0xFFF425, bytes([0b01]))          # code 1 enabled
+    _put(mem, 0, 0xFF6F28, bytes([0x03, 0x00]) + bytes(9) + bytes([0]))
+    _put(mem, 0, 0xFFF3EB, bytes([0b01]))
+    _put(mem, 0, 0xFF78A6, bytes([0b01]))
+    c = _fake_client(mem)
+    codes = asyncio.run(c.read_codes())
+    keys = asyncio.run(c.read_keys())
+    assert len(codes) == 50 and len(keys) == 100
+    assert codes[1].name == "MARIO" and codes[1].enabled and codes[1].areas == {1, 3} and codes[1].timer == 3
+    assert codes[2].name == "ANNA" and not codes[2].enabled and codes[2].areas == {2} and codes[2].timer is None
+    assert keys[1].name == "CHIAVE ROSSA" and keys[1].enabled and keys[1].programmed and keys[1].areas == {1, 2}
+    assert not keys[2].programmed
+    assert c._protocol.writes == []
+
+
+def test_timer_program_read_and_day_write():
+    import asyncio
+    mem = {}
+    day = bytes([7, 18, 8, 22, 30, 0, 15, 45])     # 07:30-08:15, 18:00-22:45
+    empty = bytes([0xFF] * 8)
+    record = day + empty * 6 + bytes([12, 24, 12, 26, 9, 0, 10, 0]) + empty * 14 + bytes([0b11, 0])
+    assert len(record) == 178
+    _put(mem, 0, 0xFF5A32, record)
+    c = _fake_client(mem)
+    programs = asyncio.run(c.read_timer_programs())
+    p = programs[1]
+    assert p.days[0] == (("07:30", "08:15"), ("18:00", "22:45"))
+    assert p.days[1] == ((None, None), (None, None))
+    assert len(p.exceptions) == 1 and p.exceptions[0].start == (12, 24) and p.exceptions[0].on == "09:00"
+    assert p.areas == {1, 2}
+    asyncio.run(c.set_timer_day(1, 1, [("06:00", "06:30")]))
+    base = 0xFF5A32 + 8
+    assert c._protocol.writes == [
+        (0, base + 0, bytes([6])), (0, base + 2, bytes([6])),
+        (0, base + 4, bytes([0])), (0, base + 6, bytes([30])),
+    ]
+    assert asyncio.run(c.read_timer_programs())[1].days[1] == (("06:00", "06:30"), (None, None))
+
+
+def test_eeprom_write_frame_keeps_the_read_address():
+    from inim.smartliving.protocol import eeprom_write_request
+    frame = eeprom_write_request(0, 0xFFF425, b"\x03")
+    assert frame[:7] == bytes([0x01, 0x00, 0xFF, 0xF4, 0x25, 0x00, 0x01]) and frame[-1] == 0x03
+
+
+def test_scenario_output_is_the_last_byte():
+    from inim.smartliving.parsing import parse_scenarios
+    raw = bytes([0x21, 0, 0, 0, 0, 0, 5, 12]) + bytes([0x01]) + bytes(7)
+    sc = parse_scenarios(raw, 8, {1: "NOTTE", 2: "GIORNO"}, 10)
+    assert sc[1].modes == {1: 1, 2: 2} and sc[1].output == 12
+    assert sc[2].output is None
+
+
+def test_line_value():
+    from inim.smartliving.extras import line_value
+    assert line_value((4250).to_bytes(2, "little")) == 42.5
+    assert line_value((-5).to_bytes(2, "little", signed=True)) == 100.0
+
+
+def test_zone_values_panel_and_expansion():
+    import asyncio
+    from types import SimpleNamespace
+    from inim.smartliving.models import Zone
+    mem = {}
+    _put(mem, 0, 0x000CD4 + 2 * 3, (1234).to_bytes(2, "little"))
+    _put(mem, 1, 0x030416 + 2 * 2, (5000).to_bytes(2, "little"))
+    c = _fake_client(mem)
+    c._configuration = SimpleNamespace(zones={
+        1: Zone(1, "A", 3), 2: Zone(2, "B", 10 + 5 + 2), 3: Zone(3, "C", -1),
+    })
+    assert asyncio.run(c.read_zone_values()) == {1: 12.34, 2: 50.0}

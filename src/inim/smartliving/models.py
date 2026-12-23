@@ -72,6 +72,8 @@ class Scenario:
     scenario_id: int                # 1-based, as on the keypad
     name: str
     modes: dict[int, int]           # area (1-based) -> arm mode nibble (1-4)
+    # output the scenario activates (id as in Configuration.outputs), None: none
+    output: int | None = None
 
 
 @dataclass(frozen=True)

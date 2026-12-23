@@ -114,8 +114,11 @@ def parse_scenarios(
             value = byte & 0x0F if area % 2 else byte >> 4
             if value:
                 modes[area] = value
+        # last byte: the output it activates (SmartLeague's
+        # LeggiModiInserimento20: area nibbles, then icon and output)
+        output = record[-1] if record_size >= areas // 2 + 3 and record[-1] else None
         if modes:
-            result[scenario_id] = Scenario(scenario_id, name, modes)
+            result[scenario_id] = Scenario(scenario_id, name, modes, output)
     return result
 
 
