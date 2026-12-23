@@ -514,3 +514,40 @@ async def test_1050_firmware_609_through_smartlan_g():
     assert config.area_names[1] == "Casa"
     assert config.scenarios and config.zones
     assert config.outputs[MODEL.zones + 2].name == "Uscita 1"
+
+
+async def test_515_firmware_6_end_to_end():
+    """515 6.0 through a SmartLAN/G, as SmartLeague maps it: 5 areas, names in
+    bank 0 where the pointers say, tables from the 0xFF0000 base."""
+    fake = FakeGPanel(firmware=b"6.07 00515  ")
+    base = 0xFF0000
+    pointers = [0x8100, 0x8150, 0x8290, 0x8470, 0x8510, 0x8560, 0x8600, 0x8920, 0x8A10, 0x8BF0, 0x8C90]
+    fake.memory = {
+        (0, 0x004000): b"6.07 00515  ", (0, 0x00FEA0): b"1234567890123456",
+        (0, 0x004014): b"".join(p.to_bytes(2, "little") for p in pointers),
+        (0, base + 0x8100): _names(["Casa", "Garage", "", "", ""]),
+        (0, base + 0x8150): _names(["Porta", "Sirena"] + [""] * 18),
+        (0, base + 0x8A10): _names(["Totale"] + [""] * 29),
+        (0, base + 0x8C90): _names(["Rele", "Uno", "Due"]),
+        # logical 1 on the panel, logical 2 (an output) on the first keypad
+        (0, base + 0x4595): bytes([0]) + b"\xff" * 59 + bytes([1]) + b"\xff" * 9,
+        (0, base + 0x306F): bytes(12 + 11) + bytes([1]) + bytes(12 * 19 - 12),
+        (0, base + 0x2F07): bytes([0b10, 0]) + bytes(9 * 20 - 2),
+        (0, base + 0x42BF): bytes([0x21, 0, 0, 7, 2]) + bytes(5 * 29),
+        (0, 0x002000): bytes([0x14, 0, 0]) + bytes(10),
+    }
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    try:
+        client = Client("127.0.0.1", server.sockets[0].getsockname()[1],
+                        username="installer", password="panel-secret")
+        config = await client.read_configuration()
+        status = await client.read_status()
+        await client.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert client.model.config_base == base and len(status.areas) == 5
+    assert config.area_names[2] == "Garage"
+    assert config.zones[1].name == "Porta" and config.zones[1].areas == {2}
+    assert config.scenarios[1].modes == {1: 1, 2: 2} and config.scenarios[1].output == 2
+    assert client.supports_timers and client.supports_codes and client.supports_thermostats

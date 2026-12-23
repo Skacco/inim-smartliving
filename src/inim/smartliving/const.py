@@ -145,27 +145,42 @@ class Model:
     # firmware 5.x with its configuration tables known (TABLES_5X): read as
     # on 6.x, with the addresses below
     tables_5x: bool = False
+    # bank of the name tables: 1, but 0 on the 505/515 (SmartLeague adds
+    # 0x10000 to the name pointers only on the bigger panels)
+    names_bank: int = BANK_NAMES
+    # event log, from the configuration base (bank = names_bank)
+    event_base: int = 0x9204
+    # keypads: their terminals (2 each) close the physical terminal table
+    keypads: int = 10
 
 
 # 1050: read on a SmartLiving 1050 firmware 6.08.
 # 10100: offsets from a SmartLiving 10100 firmware 6.09 dump (other project);
 # on a real 10100 (firmware 6.07) they hold at base 0xFF0000 in both banks,
 # zone areas included.
-# 515/505: names like the 1050, terminal table and records from the installer
-# memory map; not read on a real panel yet.
+# 515/505: 5 areas, names from the pointers at 0x4014, tables from
+# SmartLeague's map (Centrale5.dll); not read on a real panel yet.
 # zone_records (area of each zone) is known only for the 1050 and the 10100.
 # Firmware 5.x (1050 5.11): the name pointers at 0x4014 start at 0x8100
 # instead of 0, and the name tables sit at 0xFF0000 + pointer, with the same
 # layout (areas, zones, ... scenarios, outputs) as on 6.08: read with memory
 # reads, areas from 0xFF8100, zones from 0xFF81A0, relay/OC1/OC2 at 0xFF9800.
 NAMES_BASE_5X: Final[int] = 0xFF0000
-# The configuration tables of firmware 5.x, per model, relative to
-# NAMES_BASE_5X (read on a 1050 firmware 5.11 and confirmed on the panel:
-# zones and their terminals, areas, scenarios). Other models: not known.
+# The configuration tables of firmware 5.1x, per model, relative to
+# NAMES_BASE_5X, from SmartLeague's map (Centrale5.dll). The 1050 ones are
+# confirmed on a real 1050 firmware 5.11; the others not read on a panel yet.
 TABLES_5X: Final[dict[str, dict[str, int]]] = {
+    "SmartLiving 505": dict(
+        terminal_table=0x3689, terminal_records=0x222E, zone_records=0x217A, scenario_records=0x33B3,
+    ),
+    "SmartLiving 515": dict(
+        terminal_table=0x3D26, terminal_records=0x2814, zone_records=0x26AC, scenario_records=0x3A50,
+    ),
     "SmartLiving 1050": dict(
-        terminal_table=0x69B3, terminal_records=0x489E, zone_records=0x451A,
-        scenario_records=0x648E,
+        terminal_table=0x69B3, terminal_records=0x489E, zone_records=0x451A, scenario_records=0x648E,
+    ),
+    "SmartLiving 10100": dict(
+        terminal_table=0xB66C, terminal_records=0x77EC, zone_records=0x70E4, scenario_records=0xAF16,
     ),
 }
 
@@ -184,21 +199,21 @@ MODELS: Final[dict[str, Model]] = {
         terminal_table=0xCF75, terminal_records=0x90CD, zone_records=0x89C5,
         scenario_records=0xC81F, scenario_record_size=10,
         verified=False, config_base=0xFF0000, double_zones=True, extras=True,
-        event_capacity=1000,
+        event_capacity=1000, keypads=15,
     ),
     "515": Model(
-        name="SmartLiving 515", areas=10, zones=20, scenarios=30, physical_terminals=70,
+        name="SmartLiving 515", areas=5, zones=20, scenarios=30, physical_terminals=70,
         area_names=0x010000, zone_names=0x0100A0, scenario_names=0x011450,
-        terminal_table=0x4595, terminal_records=0x306F, zone_records=None,
+        terminal_table=0x4595, terminal_records=0x306F, zone_records=0x2F07,
         scenario_records=0x42BF, scenario_record_size=5,
-        verified=False,
+        verified=False, names_bank=BANK_MAIN, event_base=0xEE5C, event_capacity=500, keypads=5,
     ),
     "505": Model(
-        name="SmartLiving 505", areas=10, zones=10, scenarios=30, physical_terminals=40,
+        name="SmartLiving 505", areas=5, zones=10, scenarios=30, physical_terminals=40,
         area_names=0x010000, zone_names=0x0100A0, scenario_names=0x011450,
-        terminal_table=0x3DE0, terminal_records=0x2971, zone_records=None,
+        terminal_table=0x3DE0, terminal_records=0x2971, zone_records=0x28BD,
         scenario_records=0x3B0A, scenario_record_size=5,
-        verified=False,
+        verified=False, names_bank=BANK_MAIN, event_base=0xEE5C, event_capacity=500, keypads=5,
     ),
 }
 

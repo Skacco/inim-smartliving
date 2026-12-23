@@ -19,7 +19,8 @@ TIMERS = 20
 TIMERS_ACTIVE_ADDRESS = 0x000E32    # 3 bytes, bit = timer - 1
 TIMERS_ENABLED_OFFSET = 0xF6A9      # 3 bytes, bit = timer - 1
 # Per model and firmware generation, from SmartLeague's memory maps
-# (Centrale5.dll: maps_510 for firmware 5.1x, maps_600 for 6.x). The 6.x map
+# (Centrale5.dll: maps_510 for firmware 5.1x, maps_600 for 6.x; the maps of
+# Centrale7.dll differ from the real 10100 6.07: thermostats, event log). The 6.x map
 # gives for the 10100 the addresses read on Lorenzo's 10100 6.07 above; the
 # 5.1x map gives for the 1050 the tables found on his 1050 5.11 (terminal
 # table 0x69B3, terminal records 0x489E, zone records 0x451A, scenario
@@ -35,9 +36,9 @@ _TAMPER_6 = {"reader": (0x0D1C, 4), "expansion": (0x0D16, 6), "keypad": (0x0D2A,
 _MISSING_5 = {"reader": (0x0D00, 4), "expansion": (0x0D04, 6), "keypad": (0x0D0A, 2), "siren": (0x0D0C, 2)}
 _TAMPER_5 = {"reader": (0x0D18, 4), "expansion": (0x0D12, 6), "keypad": (0x0D26, 2), "siren": (0x0D2C, 2)}
 # Also from the same maps and from SmartLeague's InizializzaVariabili_6 /
-# _51 (record sizes) and LeggiUserCodeEnabled, LeggiChiavi20, LeggiTimer_600,
-# LeggiModiInserimento20: codes (count,
-# "eep_user_code_enable"), keys (count, record size, "eep_prg_chiavi",
+# _51 (record sizes) and LeggiCodici51, LeggiChiavi20, LeggiTimer_600,
+# LeggiModiInserimento20: codes (count, record size,
+# "eep_prg_codici", "eep_user_code_enable"), keys (count, record size, "eep_prg_chiavi",
 # "eep_chiavi_abilitate", "eep_chiavi_programmate"), timer programs
 # ("eep_prg_timers", record size); offsets from the configuration base.
 # The record sizes match the gaps between the tables of each map.
@@ -45,20 +46,50 @@ LAYOUTS = {
     ("SmartLiving 10100", 6): dict(
         timers=(20, 0x0E32, 0xF6A9), names="fixed", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=True,
-        codes=(100, 0xF69C), keys=(150, 12, 0xC117, 0xF647, 0xCF18),
+        codes=(100, 65, 0xA731, 0xF69C), keys=(150, 12, 0xC117, 0xF647, 0xCF18),
         timer_program=(0x9583, 178),
     ),
     ("SmartLiving 1050", 6): dict(
         timers=(10, 0x0DA4, 0xF42C), names="pointers", thermostat=(1, 0x8400),
         missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
-        codes=(50, 0xF425), keys=(100, 12, 0x6F28, 0xF3EB, 0x78A6),
+        codes=(50, 59, 0x632C, 0xF425), keys=(100, 12, 0x6F28, 0xF3EB, 0x78A6),
         timer_program=(0x5A32, 178),
+    ),
+    ("SmartLiving 515", 6): dict(
+        timers=(10, 0x0D6E, 0x64CC), names="pointers", thermostat=(0, 0x6B00),
+        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
+        codes=(30, 55, 0x3987, 0x64C8), keys=(50, 12, 0x4067, 0x64AA, 0x4544),
+        timer_program=(0x3165, 178),
+    ),
+    ("SmartLiving 505", 6): dict(
+        timers=(10, 0x0D54, 0x64C5), names="pointers", thermostat=(0, 0x6B00),
+        missing=_MISSING_6, tampered=_TAMPER_6, status=True, verified=False,
+        codes=(30, 54, 0x31F2, 0x64C1), keys=(50, 12, 0x38B2, 0x64A3, 0x3D8F),
+        timer_program=(0x29EF, 178),
+    ),
+    ("SmartLiving 10100", 5): dict(
+        timers=(20, 0x0E26, 0xDD29), names="pointers", thermostat=(1, 0x8000),
+        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
+        codes=(100, 65, 0x8E28, 0xDD1C), keys=(150, 12, 0xA80E, 0xDCC7, 0xB60F),
+        timer_program=(0x7CA2, 176),
     ),
     ("SmartLiving 1050", 5): dict(
         timers=(10, 0x0D9E, 0xD22C), names="pointers", thermostat=(0, 0x7740),
         missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
-        codes=(50, 0xD225), keys=(100, 12, 0x5FDE, 0xD1EB, 0x695C),
+        codes=(50, 59, 0x53E2, 0xD225), keys=(100, 12, 0x5FDE, 0xD1EB, 0x695C),
         timer_program=(0x4AFC, 176),
+    ),
+    ("SmartLiving 515", 5): dict(
+        timers=(10, 0x0D68, 0x5DCC), names="pointers", thermostat=(0, 0x7740),
+        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
+        codes=(30, 55, 0x3118, 0x5DC8), keys=(50, 12, 0x37F8, 0x5DAA, 0x3CD5),
+        timer_program=(0x290A, 176),
+    ),
+    ("SmartLiving 505", 5): dict(
+        timers=(10, 0x0D4E, 0x5DC5), names="pointers", thermostat=(0, 0x7740),
+        missing=_MISSING_5, tampered=_TAMPER_5, status=False, verified=False,
+        codes=(30, 54, 0x2A9B, 0x5DC1), keys=(50, 12, 0x315B, 0x5DA3, 0x3638),
+        timer_program=(0x22AC, 176),
     ),
 }
 # names of codes and keys on the 10100 (fixed, between the zone and reader
@@ -114,13 +145,12 @@ class Timer:
 
 @dataclass(frozen=True)
 class Code:
-    """A user code (its PIN is never read). Areas and timer are not here: on
-    firmware 5.1 and 6.0 SmartLeague reads the code records from another
-    memory (LeggiCodici51: "exf_prg_codici", type 254), whose address on 6.0
-    is not known."""
+    """A user code (its PIN is never read)."""
     code_id: int        # 1-based
     name: str
     enabled: bool
+    areas: frozenset[int]
+    timer: int | None   # timer that enables it (1-based), None: none
 
 
 @dataclass(frozen=True)
@@ -189,6 +219,12 @@ def area_mask(raw: bytes, areas: int) -> frozenset[int]:
 
 def _timer_ref(value: int) -> int | None:
     return value if 1 <= value <= TIMERS else None
+
+
+def parse_code(code_id: int, name: str, raw: bytes, enabled: bool, areas: int) -> Code:
+    """Code record: areas u16, menus u16, 12 function keys and 10 generic keys
+    (2 bytes each), options, timer, output masks, user type."""
+    return Code(code_id, name, enabled, area_mask(raw, areas), _timer_ref(raw[49]))
 
 
 def parse_key(key_id: int, name: str, raw: bytes, enabled: bool, programmed: bool, areas: int) -> Key:

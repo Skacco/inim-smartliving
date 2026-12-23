@@ -27,7 +27,6 @@ from .const import (
     FIRMWARE_LENGTH,
     SERIAL_ADDRESS,
     SERIAL_LENGTH,
-    EVENT_BASE,
     EVENT_LENGTH,
     EVENT_POINTER_ADDRESS,
     EVENT_POINTER_LENGTH,
@@ -133,11 +132,12 @@ class Client:
         serial = parse_serial(await self._protocol.read(BANK_MAIN, SERIAL_ADDRESS, SERIAL_LENGTH))
         info = PanelInfo(firmware=info.firmware, model=info.model, raw=info.raw, serial=serial)
         model = model_from_firmware(info.raw)
-        self._model = await self._adapt_layout(model) if model is not None else None
+        self._model = await self._adapt_layout(model, info.firmware) if model is not None else None
         return info
 
     async def _names(self, address: int, count: int) -> dict[int, str]:
-        raw = await self._protocol.read(BANK_NAMES, address, count * NAME_LENGTH)
+        bank = getattr(self._model, "names_bank", BANK_NAMES)
+        raw = await self._protocol.read(bank, address, count * NAME_LENGTH)
         return parse_names(raw, count)
 
     async def _config(self, offset: int, length: int) -> bytes:
@@ -168,7 +168,7 @@ class Client:
             )
         return self._configuration
 
-    async def _adapt_layout(self, model: Model) -> Model:
+    async def _adapt_layout(self, model: Model, firmware: str = "") -> Model:
         """The model as this panel's firmware lays its memory out.
 
         The name pointers at 0x4014 start at 0 on the firmware the models were
@@ -177,20 +177,27 @@ class Client:
         """
         pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
         first = parse_name_pointer(pointers, 0)
+        if firmware.startswith("6.") and model.names_bank == BANK_MAIN:
+            # 505/515: the names are where the pointers say
+            return self._names_from_pointers(await self._adapt_base(model), pointers)
         if not first:
             return await self._adapt_base(model)
         self._protocol._log.debug("firmware 5.x layout: names at %#x", NAMES_BASE_5X + first)
         model = replace(model, names_base_5x=NAMES_BASE_5X, events=False, extras=False, double_zones=False)
-        tables = TABLES_5X.get(model.name)
+        # SmartLeague has other tables for 5.0 and older
+        tables = TABLES_5X.get(model.name) if firmware.startswith("5.1") else None
         if tables is None:
             return model
-        # the name tables keep the 6.08 layout from the first pointer on
-        start = NAMES_BASE_5X + first
-        return replace(
-            model, tables_5x=True, config_base=NAMES_BASE_5X,
-            area_names=start, zone_names=start + model.zone_names - model.area_names,
-            scenario_names=start + model.scenario_names - model.area_names, **tables,
-        )
+        return self._names_from_pointers(
+            replace(model, tables_5x=True, config_base=NAMES_BASE_5X, **tables), pointers)
+
+    @staticmethod
+    def _names_from_pointers(model: Model, pointers: bytes) -> Model:
+        """Area, zone and scenario names from the pointers at 0x4014, 0x4016
+        and 0x4024, as SmartLeague."""
+        def at(address: int) -> int:
+            return model.config_base + parse_name_pointer(pointers, address - NAME_POINTERS_ADDRESS)
+        return replace(model, area_names=at(0x4014), zone_names=at(0x4016), scenario_names=at(0x4024))
 
     async def _adapt_base(self, model: Model) -> Model:
         """Through a SmartLAN/G the names and the configuration start at
@@ -439,15 +446,19 @@ class Client:
         return {"code": extras.CODE_NAMES_OFFSET, "key": extras.KEY_NAMES_OFFSET}[kind]
 
     async def read_codes(self) -> dict[int, extras.Code]:
-        """{code: Code}: name, enabled. PINs are not read."""
+        """{code: Code}: name, enabled, areas, timer. PINs are not read."""
         layout = self._layout()
         model = self._model
         if not layout or "codes" not in layout or model is None:
             return {}
-        count, enable_offset = layout["codes"]
+        count, size, offset, enable_offset = layout["codes"]
         names = await self._names_of("code", self._names_offset("code"), count)
         enabled = extras.bits(await self._config(enable_offset, (count + 7) // 8))
-        return {c: extras.Code(c, names.get(c, ""), c in enabled) for c in range(1, count + 1)}
+        raw = await self._config_chunks(offset, count * size)
+        return {
+            c: extras.parse_code(c, names.get(c, ""), raw[(c - 1) * size:c * size], c in enabled, model.areas)
+            for c in range(1, count + 1) if len(raw) >= c * size
+        }
 
     async def read_keys(self) -> dict[int, extras.Key]:
         """{key: Key}: name, enabled, programmed, areas, timer."""
@@ -530,8 +541,7 @@ class Client:
         result: dict[int, float] = {}
         onboard = await self._protocol.read(
             BANK_MAIN, extras.ZONE_VALUES_ADDRESS, 2 * extras.CENTRAL_TERMINALS)
-        # {10100: 15, 1050: 10} keypads at the end of the terminal table
-        first_keypad = model.physical_terminals - extras.KEYPAD_TERMINALS * (15 if model.zones == 100 else 10)
+        first_keypad = model.physical_terminals - extras.KEYPAD_TERMINALS * model.keypads
         missing = {}
         for kind in ("expansion", "keypad"):
             address, size = layout["missing"][kind]
@@ -808,10 +818,10 @@ class Client:
         pointer = raw[0] | (raw[1] << 8)
         events = []
         for back in range(count):
-            address = event_address(pointer, back, EVENT_BASE, EVENT_LENGTH, model.event_capacity)
+            address = event_address(pointer, back, model.event_base, EVENT_LENGTH, model.event_capacity)
             if address is None:
                 break
-            data = await self._protocol.read(BANK_NAMES, model.config_base + address, EVENT_LENGTH)
+            data = await self._protocol.read(model.names_bank, model.config_base + address, EVENT_LENGTH)
             if not any(data):
                 break
             events.append(parse_event(data, address, model.areas))

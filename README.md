@@ -18,11 +18,9 @@ them. An unexpected write can lock the panel until it is powered off.
 
 | Model | Status |
 |---|---|
-| SmartLiving 1050 / 1050L | read on a real panel (firmware 6.08) |
-| SmartLiving 10100 / 10100L | addresses from a firmware 6.09 dump, not yet tested here |
-| SmartLiving 515, 505 | addresses from the installer memory map, not yet tested here |
-
-The zone areas are read on the 1050 only.
+| SmartLiving 1050 / 1050L | read on real panels (firmware 6.08 and 5.11) |
+| SmartLiving 10100 / 10100L | read on a real panel (firmware 6.07); 5.1x from SmartLeague, not yet tested |
+| SmartLiving 515, 505 | firmware 6.0x and 5.1x from SmartLeague, not yet tested |
 
 ## Usage
 

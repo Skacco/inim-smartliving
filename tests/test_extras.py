@@ -172,7 +172,7 @@ def _fake_client(mem, model_name="SmartLiving 1050", areas=10):
     c._protocol = P()
     c._model = SimpleNamespace(
         config_base=0xFF0000, tables_5x=False, names_base_5x=None, name=model_name, areas=areas,
-        zones=50, physical_terminals=130)
+        zones=50, physical_terminals=130, keypads=10, names_bank=1)
     c._configuration = None
     return c
 
@@ -189,6 +189,8 @@ def test_codes_and_keys_1050_6x():
     _put(mem, 0, 0x4014, bytes.fromhex("0000a000e006000a400be00b200d6013501430160017") + bytes(6))
     _put(mem, 1, 0xFF06E0, b"MARIO".ljust(16) + b"ANNA".ljust(16))
     _put(mem, 1, 0xFF0D20, b"CHIAVE ROSSA".ljust(16))
+    code1 = bytes([0b101, 0, 0, 0]) + bytes(44) + bytes([0, 3]) + bytes(9)      # areas 1, 3; timer 3
+    _put(mem, 0, 0xFF632C, code1 + bytes([0b10, 0]) + bytes(57))
     _put(mem, 0, 0xFFF425, bytes([0b01]))          # code 1 enabled
     _put(mem, 0, 0xFF6F28, bytes([0x03, 0x00]) + bytes(9) + bytes([0]))
     _put(mem, 0, 0xFFF3EB, bytes([0b01]))
@@ -197,7 +199,7 @@ def test_codes_and_keys_1050_6x():
     codes = asyncio.run(c.read_codes())
     keys = asyncio.run(c.read_keys())
     assert len(codes) == 50 and len(keys) == 100
-    assert codes[1].name == "MARIO" and codes[1].enabled
+    assert codes[1].name == "MARIO" and codes[1].enabled and codes[1].areas == {1, 3} and codes[1].timer == 3
     assert codes[2].name == "ANNA" and not codes[2].enabled
     assert keys[1].name == "CHIAVE ROSSA" and keys[1].enabled and keys[1].programmed and keys[1].areas == {1, 2}
     assert not keys[2].programmed
@@ -286,3 +288,31 @@ def test_keys_and_timer_of_a_real_1050_511():
     raw = (bytes.fromhex("ffff06ffffff00ff") * 7).ljust(size, b"\xff")
     p = parse_timer_program(1, raw, 10)
     assert p.days[0] == ((None, "06:00"), (None, None)) and p.exceptions == () and p.areas is None
+
+
+def test_code_of_a_real_1050_511():
+    from inim.smartliving.extras import parse_code
+    raw = bytes.fromhex("0100ff540c000d0015000f00180019001c001d001e001f001b00010000000100"
+                        "01010a00020003001100000000000000" "5c00" "074000001000000002")
+    assert len(raw) == 59
+    code = parse_code(1, "", raw, True, 10)
+    assert code.areas == {1} and code.timer is None
+
+
+def test_tables_are_contiguous_in_the_maps():
+    """Each table ends where the next one of SmartLeague's map starts."""
+    from inim.smartliving.const import MODELS, TABLES_5X
+    from inim.smartliving.extras import LAYOUTS
+    models = {m.name: m for m in MODELS.values()}
+    assert len(LAYOUTS) == 8
+    for (name, fw), layout in LAYOUTS.items():
+        m = models[name]
+        t = TABLES_5X[name] if fw == 5 else dict(
+            terminal_table=m.terminal_table, terminal_records=m.terminal_records,
+            zone_records=m.zone_records, scenario_records=m.scenario_records)
+        count, size, codes, _ = layout["codes"]
+        keys = layout["keys"]
+        assert t["zone_records"] + 2 * m.zones * 9 == t["terminal_records"]
+        assert codes + (count + 2) * size == keys[2]
+        assert keys[2] + keys[0] * keys[1] == t["scenario_records"]
+        assert keys[4] < t["terminal_table"]
