@@ -274,6 +274,7 @@ class FakeGPanel(FakePanel):
 
 async def test_smartlan_g_reads_over_aes():
     fake = FakeGPanel()
+    _at_0xff0000(fake)
     server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
@@ -483,3 +484,33 @@ def test_event_ring_wraps():
     assert event_address(3, 1000, base, length, 1000) is None
     # capacity not known: stop at the start of the ring instead of reading before it
     assert event_address(3, 3, base, length) is None
+
+
+
+def _at_0xff0000(fake: FakePanel) -> None:
+    """The 1050 memory as a SmartLAN/G maps it: from 0xFF0000."""
+    fake.memory = {
+        (bank, address + 0xFE0000 if 0x010000 <= address < 0x020000 else address): block
+        for (bank, address), block in fake.memory.items()
+    }
+
+
+async def test_1050_firmware_609_through_smartlan_g():
+    """1050 6.09 through a SmartLAN/G: names and configuration at 0xFF0000;
+    0x010000 holds other data (font)."""
+    fake = FakeGPanel(firmware=b"6.09 01050  ")
+    _at_0xff0000(fake)
+    fake.memory[(1, 0x010000)] = bytes.fromhex("007f0000424100007f41000040220000") * 10
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    try:
+        client = Client("127.0.0.1", server.sockets[0].getsockname()[1],
+                        username="installer", password="panel-secret")
+        config = await client.read_configuration()
+        await client.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert client.model.config_base == 0xFF0000
+    assert config.area_names[1] == "Casa"
+    assert config.scenarios and config.zones
+    assert config.outputs[MODEL.zones + 2].name == "Uscita 1"

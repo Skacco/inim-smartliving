@@ -85,6 +85,8 @@ COMMANDS: Final[dict[int, int]] = {
 
 # Configuration memory base: the per-model offsets below are relative to it.
 CONFIG_BASE: Final[int] = 0x010000
+# configuration and names through a SmartLAN/G (and on the 10100)
+ALT_CONFIG_BASE: Final[int] = 0xFF0000
 
 # Terminal record: 12 bytes per logical terminal, byte 11 = terminal type.
 TERMINAL_RECORD_SIZE: Final[int] = 12

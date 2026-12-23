@@ -19,6 +19,7 @@ from .const import (
     SCENARIO_ADDRESS,
     BANK_MAIN,
     BANK_NAMES,
+    ALT_CONFIG_BASE,
     CONFIG_BASE,
     DEFAULT_PORT,
     DEFAULT_TIMEOUT,
@@ -177,7 +178,7 @@ class Client:
         pointers = await self._protocol.read(BANK_MAIN, NAME_POINTERS_ADDRESS, NAME_POINTERS_LENGTH)
         first = parse_name_pointer(pointers, 0)
         if not first:
-            return model
+            return await self._adapt_base(model)
         self._protocol._log.debug("firmware 5.x layout: names at %#x", NAMES_BASE_5X + first)
         model = replace(model, names_base_5x=NAMES_BASE_5X, events=False, extras=False, double_zones=False)
         tables = TABLES_5X.get(model.name)
@@ -189,6 +190,18 @@ class Client:
             model, tables_5x=True, config_base=NAMES_BASE_5X,
             area_names=start, zone_names=start + model.zone_names - model.area_names,
             scenario_names=start + model.scenario_names - model.area_names, **tables,
+        )
+
+    async def _adapt_base(self, model: Model) -> Model:
+        """Through a SmartLAN/G the names and the configuration start at
+        0xFF0000 (10100 6.07, 1050 5.11 and 6.09, all read through a
+        SmartLAN/G); through a SmartLAN/SI at 0x010000 (1050 6.08)."""
+        if not self._protocol.smartlan_g or model.config_base == ALT_CONFIG_BASE:
+            return model
+        shift = ALT_CONFIG_BASE - model.config_base
+        return replace(
+            model, config_base=ALT_CONFIG_BASE, area_names=model.area_names + shift,
+            zone_names=model.zone_names + shift, scenario_names=model.scenario_names + shift,
         )
 
     async def _read_tables_5x(self, info: PanelInfo, model: Model) -> Configuration:

@@ -129,6 +129,8 @@ class Protocol:
         # "Criptazione dati", no username: the key is MD5 of the password alone)
         # it is the same protocol, but every message wrapped in AES-128-CBC and
         # no plain password handshake.
+        # SmartLAN/G: the panel memory is mapped from 0xFF0000
+        self.smartlan_g = bool(username)
         self._key = (
             crypto.session_key(username or "", password or "") if (username or encrypted) else None
         )
