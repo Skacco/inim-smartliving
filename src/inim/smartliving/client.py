@@ -501,6 +501,20 @@ class Client:
         address = self._model.config_base + offset + (timer - 1) * size + weekday * extras.TIMER_DAY_LENGTH
         await self._write_bytes(address, data)
 
+    async def set_timer_exceptions(self, timer: int, items: list[extras.TimerException]) -> None:
+        """Replace the 15 exceptions of a timer (empty ones 0xFF), byte by
+        byte as set_timer_day; only the bytes that change are written."""
+        layout = self._writable("timer_program")
+        count = layout["timers"][0]
+        offset, size = layout["timer_program"]
+        if not 1 <= timer <= count:
+            raise ValueError(f"timer {timer} out of range")
+        data = extras.timer_exceptions_bytes(items)
+        assert self._model is not None
+        address = (self._model.config_base + offset + (timer - 1) * size
+                   + extras.TIMER_DAYS * extras.TIMER_DAY_LENGTH)
+        await self._write_bytes(address, data)
+
     async def _config_chunks(self, offset: int, length: int) -> bytes:
         """A configuration read split in reads of at most 200 bytes."""
         data = bytearray()

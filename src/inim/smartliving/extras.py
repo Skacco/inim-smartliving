@@ -144,7 +144,7 @@ class TimerProgram:
 
 @dataclass(frozen=True)
 class TimerException:
-    start: tuple[int, int]      # (month, day)
+    start: tuple[int, int]      # (month 1-12, day)
     stop: tuple[int, int]
     on: str | None
     off: str | None
@@ -223,9 +223,10 @@ def parse_timer_program(timer_id: int, raw: bytes, areas: int) -> TimerProgram:
     base = TIMER_DAYS * TIMER_DAY_LENGTH
     for n in range(TIMER_EXCEPTIONS):
         b = raw[base + n * TIMER_EXCEPTION_LENGTH:base + (n + 1) * TIMER_EXCEPTION_LENGTH]
-        if len(b) < TIMER_EXCEPTION_LENGTH or not (1 <= b[0] <= 12 and 1 <= b[1] <= 31):
+        # months 0-based (SmartLeague shows month + 1), 255 = empty
+        if len(b) < TIMER_EXCEPTION_LENGTH or b[0] > 11 or b[2] > 11 or not (1 <= b[1] <= 31 and 1 <= b[3] <= 31):
             continue
-        exceptions.append(TimerException((b[0], b[1]), (b[2], b[3]), hhmm(b[4], b[5]), hhmm(b[6], b[7])))
+        exceptions.append(TimerException((b[0] + 1, b[1]), (b[2] + 1, b[3]), hhmm(b[4], b[5]), hhmm(b[6], b[7])))
     end = base + TIMER_EXCEPTIONS * TIMER_EXCEPTION_LENGTH
     return TimerProgram(
         timer_id, days, tuple(exceptions), area_mask(raw[end:end + 2], areas) if len(raw) >= end + 2 else None,
@@ -247,6 +248,29 @@ def timer_day_bytes(slots: list[tuple[str | None, str | None]]) -> bytes:
     (h1, m1), (h1o, m1o) = split(pairs[0][0]), split(pairs[0][1])
     (h2, m2), (h2o, m2o) = split(pairs[1][0]), split(pairs[1][1])
     return bytes([h1, h2, h1o, h2o, m1, m2, m1o, m2o])
+
+
+def timer_exceptions_bytes(items: list[TimerException]) -> bytes:
+    """The 15 exception records (120 bytes), empty ones 0xFF."""
+    if len(items) > TIMER_EXCEPTIONS:
+        raise ValueError(f"at most {TIMER_EXCEPTIONS} exceptions")
+    out = bytearray(b"\xff" * (TIMER_EXCEPTIONS * TIMER_EXCEPTION_LENGTH))
+    for n, e in enumerate(items):
+        for month, day in (e.start, e.stop):
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                raise ValueError(f"bad date {day}/{month}")
+        times = []
+        for t in (e.on, e.off):
+            if t is None:
+                times.append((0xFF, 0xFF))
+            else:
+                h, m = (int(x) for x in t.split(":"))
+                if not (0 <= h <= 23 and 0 <= m <= 59):
+                    raise ValueError(f"bad time {t!r}")
+                times.append((h, m))
+        out[n * 8:(n + 1) * 8] = bytes([
+            e.start[0] - 1, e.start[1], e.stop[0] - 1, e.stop[1], *times[0], *times[1]])
+    return bytes(out)
 
 
 # Line value of a terminal (SmartLeague LeggiValoreSoglia): int16 LE / 100,

@@ -211,7 +211,7 @@ def test_timer_program_read_and_day_write():
     mem = {}
     day = bytes([7, 18, 8, 22, 30, 0, 15, 45])     # 07:30-08:15, 18:00-22:45
     empty = bytes([0xFF] * 8)
-    record = day + empty * 6 + bytes([12, 24, 12, 26, 9, 0, 10, 0]) + empty * 14 + bytes([0b11, 0])
+    record = day + empty * 6 + bytes([11, 24, 11, 26, 9, 0, 10, 0]) + empty * 14 + bytes([0b11, 0])
     assert len(record) == 178
     _put(mem, 0, 0xFF5A32, record)
     c = _fake_client(mem)
@@ -262,3 +262,15 @@ def test_zone_values_panel_and_expansion():
         1: Zone(1, "A", 3), 2: Zone(2, "B", 10 + 5 + 2), 3: Zone(3, "C", -1),
     })
     assert asyncio.run(c.read_zone_values()) == {1: 12.34, 2: 50.0}
+
+
+def test_timer_exceptions_write():
+    import asyncio
+    from inim.smartliving.extras import TimerException
+    c = _fake_client({})
+    asyncio.run(c.set_timer_exceptions(2, [TimerException((12, 24), (1, 6), "09:00", None)]))
+    base = 0xFF5A32 + 178 + 56
+    mem = c._protocol.mem
+    assert [mem.get((0, base + i), 0) for i in range(9)] == [11, 24, 0, 6, 9, 0, 0xFF, 0xFF, 0xFF]
+    p = asyncio.run(c.read_timer_programs())[2]
+    assert p.exceptions == (TimerException((12, 24), (1, 6), "09:00", None),)
