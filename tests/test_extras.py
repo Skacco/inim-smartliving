@@ -36,6 +36,9 @@ def test_detail():
     assert extras.parse_detail("expansion", bytes.fromhex("4b03312e30360e")) == (14, "1.06", 13.28)
     assert extras.parse_detail("expansion", bytes.fromhex("e202352e31300d")) == (13, "5.10", 13.34)
     assert extras.parse_detail("reader", bytes.fromhex("c102352e303316")) == (22, "5.03", 12.77)
+    # 0x8429 (589 V on a 1050 6.07): not a voltage; radio Aria: a percentage
+    assert extras.parse_detail("keypad", bytes.fromhex("2984312e303022")) == (34, "1.00", None)
+    assert extras.parse_detail("keypad", bytes.fromhex("6400312e303020")) == (32, "1.00", None)
     assert extras.DEVICE_TYPES[22] == "Lettore su tastiera Alien/G"
 
 

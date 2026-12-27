@@ -443,8 +443,11 @@ def parse_detail(kind: str, raw: bytes) -> tuple[int | None, str | None, float |
         voltage = value * 419.1 / 27648 + 0.5
     elif kind_byte == 24:
         voltage = value / 1000
-    elif kind_byte == 32:
-        voltage = float(raw[0])
+    elif kind_byte == 32:               # Aria (radio): this byte is its battery in %, not volts
+        voltage = None
     else:
         voltage = value * 695 / 39936 + 0.5
+    # SmartLeague (isGestitaInfo) shows nothing outside 8-17 V: not a voltage
+    if voltage is not None and not 8 <= voltage <= 17:
+        voltage = None
     return kind_byte, firmware, round(voltage, 2) if voltage is not None else None
