@@ -65,6 +65,8 @@ def test_read_peripherals():
                     return block[address - start:address - start + length]
             return bytes(length)
 
+        read_device = read
+
     c = Client.__new__(Client)
     c._protocol = Proto()
     c._model = next(m for m in MODELS.values() if m.config_base == 0xFF0000 and m.extras)
@@ -102,6 +104,8 @@ def test_read_radio_only_radio_expansions():
                 if b == bank and start <= address and address + length <= start + len(block):
                     return block[address - start:address - start + length]
             return bytes(length)
+
+        read_device = read
 
     c = Client.__new__(Client)
     c._protocol = Proto()
@@ -144,6 +148,8 @@ def test_timer_enable_writes_one_bit_and_reads_back():
             self.writes = []
         async def read(self, bank, address, length):
             return bytes(self.mem.get(address + i, 0) for i in range(length))
+
+        read_device = read
         async def write_eeprom(self, bank, address, payload):
             self.writes.append((bank, address, payload))
             self.mem[address] = payload[0]
@@ -167,6 +173,8 @@ def _fake_client(mem, model_name="SmartLiving 1050", areas=10):
             self.writes = []
         async def read(self, bank, address, length):
             return bytes(self.mem.get((bank, address + i), 0) for i in range(length))
+
+        read_device = read
         async def write_eeprom(self, bank, address, payload):
             self.writes.append((bank, address, payload))
             self.mem[(bank, address)] = payload[0]
@@ -341,3 +349,20 @@ def test_writes_through_a_smartlan_si_as_transfer_dll():
     # the same bank, type and address as the read
     assert eeprom_write_request(0, 0x01F425, b"\x03")[1:7] == read_request(0, 0x01F425, 1)[1:7]
     assert memory_write_request(1, 0x01B525, b"\x6e") == bytes.fromhex("1101fcb5250001e96e")
+
+
+def test_device_reads_through_a_smartlan_si():
+    """Requests SmartLeague sent to a real 1050 6.08 through a SmartLAN/SI."""
+    from inim.smartliving.protocol import device_read_request as req
+    assert req(0, extras.DETAIL_ADDRESS["reader"], 7) == bytes.fromhex("1000002000000737")
+    assert req(1, extras.DETAIL_ADDRESS["keypad"], 7) == bytes.fromhex("1001012000000739")
+    assert req(3, extras.DETAIL_ADDRESS["expansion"], 7) == bytes.fromhex("100302200000073c")
+    assert req(1, extras.THERMOSTAT_FLAG_ADDRESS, 1) == bytes.fromhex("1001010459000170")
+    # and its answers
+    assert extras.parse_detail("keypad", bytes.fromhex("cb02352e313115")) == (21, "5.11", 12.94)
+    assert extras.parse_detail("expansion", bytes.fromhex("b502352e31300d")) == (13, "5.10", 12.56)
+
+
+def test_nexus_page_that_is_not_one():
+    # a 1050 6.07: the panel's buffer, not the Nexus
+    assert extras.parse_nexus(bytes.fromhex("4144444444440000000000000000ffff0a1455555555")) is None

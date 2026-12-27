@@ -335,6 +335,9 @@ def parse_nexus(raw: bytes) -> Nexus | None:
     if len(raw) < 18 or all(b in (0, 0xFF) for b in raw[:6]):
         return None
     value = int.from_bytes(raw[0:2], "little")
+    # as SmartLeague (isGestitaInfoNexus): 8-20 V and a "x.yy" firmware
+    if not 8 <= value * NEXUS_VOLTAGE_SCALE <= 20 or raw[3:4] != b".":
+        return None
     return Nexus(
         firmware = _text(raw[2:6]),
         voltage = round(value * NEXUS_VOLTAGE_SCALE, 2) if value not in (0, 0xFFFF) else None,
@@ -432,6 +435,8 @@ def parse_detail(kind: str, raw: bytes) -> tuple[int | None, str | None, float |
     """(type, firmware, voltage) from the 7 bytes, with SmartLeague's formulas
     (LeggiInfoDevices); readers of type 0 and 1 have no voltage."""
     if len(raw) < DETAIL_LENGTH or raw[6] == 0xFF:
+        return None, None, None
+    if raw[3:4] != b".":                 # no "x.yy" firmware: not a device's answer (as SmartLeague)
         return None, None, None
     kind_byte, value = raw[6], int.from_bytes(raw[0:2], "little")
     firmware = _text(raw[2:6])

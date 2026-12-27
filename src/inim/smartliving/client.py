@@ -307,7 +307,11 @@ class Client:
         )
 
     async def read_memory(self, bank: int, address: int, length: int) -> bytes:
-        """Raw read, for troubleshooting (banks 0-4). Only reads."""
+        """Raw read, for troubleshooting (banks 0-4). Only reads. Types 2-0xFD
+        (top byte of the address) are devices on the bus; type 1 is read as
+        memory (configuration through a SmartLAN/SI)."""
+        if 2 <= address >> 16 <= 0xFD:
+            return await self._protocol.read_device(bank, address, length)
         return await self._protocol.read(bank, address, length)
 
     # ------------------------------------------------------------------
@@ -833,7 +837,7 @@ class Client:
                 continue
             if (kind, bank) not in pages:
                 try:
-                    pages[kind, bank] = await self._protocol.read(bank, address, 2 * per_device)
+                    pages[kind, bank] = await self._protocol.read_device(bank, address, 2 * per_device)
                 except (SmartLivingError, ValueError):
                     pages[kind, bank] = None
             page = pages[kind, bank]
@@ -855,11 +859,11 @@ class Client:
         result: dict[int, extras.Thermostat] = {}
         for keypad in keypads:
             bank = keypad - 1
-            flag = await self._protocol.read(bank, extras.THERMOSTAT_FLAG_ADDRESS, 1)
+            flag = await self._protocol.read_device(bank, extras.THERMOSTAT_FLAG_ADDRESS, 1)
             if not flag or flag[0] == 0:
                 continue
             temperature = extras.parse_temperature(
-                await self._protocol.read(bank, extras.THERMOSTAT_TEMP_ADDRESS, 2))
+                await self._protocol.read_device(bank, extras.THERMOSTAT_TEMP_ADDRESS, 2))
             program = await self._protocol.read(
                 program_bank,
                 model.config_base + program_offset + bank * extras.THERMOSTAT_PROGRAM_SIZE,
@@ -969,7 +973,7 @@ class Client:
                 break
             if bank not in types:
                 try:
-                    raw = await self._protocol.read(bank, extras.DETAIL_ADDRESS["expansion"], extras.DETAIL_LENGTH)
+                    raw = await self._protocol.read_device(bank, extras.DETAIL_ADDRESS["expansion"], extras.DETAIL_LENGTH)
                 except SmartLivingError:
                     continue
                 device_type = extras.parse_detail("expansion", raw)[0]
@@ -978,12 +982,12 @@ class Client:
                 types[bank] = device_type
             if types[bank] not in extras.RADIO_EXPANSION_TYPES:
                 continue
-            battery = await self._protocol.read(bank, extras.RADIO_BATTERY_ADDRESS, extras.EXPANSION_TERMINALS)
+            battery = await self._protocol.read_device(bank, extras.RADIO_BATTERY_ADDRESS, extras.EXPANSION_TERMINALS)
             for slot in range(min(len(battery), extras.EXPANSION_TERMINALS)):
                 zone = by_physical.get(extras.CENTRAL_TERMINALS + bank * extras.EXPANSION_TERMINALS + slot)
                 if zone is None or not 1 <= battery[slot] <= 100:
                     continue
-                field = await self._protocol.read(bank, extras.RADIO_FIELD_ADDRESS + slot, 1)
+                field = await self._protocol.read_device(bank, extras.RADIO_FIELD_ADDRESS + slot, 1)
                 status = extras.parse_radio(field[0], battery[slot]) if field else None
                 if status is not None:
                     result[zone] = status
@@ -994,7 +998,7 @@ class Client:
         if not self.supports_panel_status:
             return None
         try:
-            raw = await self._protocol.read(BANK_MAIN, extras.NEXUS_ADDRESS, extras.NEXUS_LENGTH)
+            raw = await self._protocol.read_device(BANK_MAIN, extras.NEXUS_ADDRESS, extras.NEXUS_LENGTH)
         except SmartLivingError:
             return None
         return extras.parse_nexus(raw)
@@ -1036,7 +1040,7 @@ class Client:
                 device_type = firmware = voltage = None
                 if details and kind in extras.DETAIL_ADDRESS and index not in missing:
                     try:
-                        raw = await self._protocol.read(index - 1, extras.DETAIL_ADDRESS[kind], extras.DETAIL_LENGTH)
+                        raw = await self._protocol.read_device(index - 1, extras.DETAIL_ADDRESS[kind], extras.DETAIL_LENGTH)
                     except (SmartLivingError, ValueError):   # ValueError: a device page the protocol cannot read
                         raw = b""
                     device_type, firmware, voltage = extras.parse_detail(kind, raw)

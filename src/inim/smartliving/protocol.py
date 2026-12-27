@@ -73,6 +73,23 @@ def read_request(bank: int, address: int, length: int) -> bytes:
     return frame + bytes([checksum(frame)])
 
 
+READ_DEVICE: Final[int] = 0x10   # SmartLAN/SI: a read from a device on the bus
+
+
+def device_read_request(bank: int, address: int, length: int) -> bytes:
+    """Read request for a bus device (keypad, reader, expansion, Nexus, ...)
+    through a SmartLAN/SI: operation 0x10 and the memory type (top byte of
+    `address`, as a SmartLAN/G takes it) minus one. As transfer.dll does for
+    every type but 0, 0xFE and 0xFF, and as captured on a real 1050 6.08; a plain
+    read there answers whatever is in the panel's buffer."""
+    kind = address >> 16
+    if not 1 <= kind <= 0xFD:
+        raise ValueError(f"{address:#x} is not in a device's memory")
+    plain = read_request(bank, address, length)
+    frame = bytes([READ_DEVICE, plain[1], kind - 1]) + plain[3:7]
+    return frame + bytes([checksum(frame)])
+
+
 def write_request(address: int, payload: bytes) -> bytes:
     """Build a command: write header + payload. Only known commands."""
     expected = COMMANDS.get(address)
@@ -225,8 +242,15 @@ class Protocol:
             await self.close()
             raise SmartLivingConnectionError(f"no answer from the panel: {err!r}") from err
 
-    async def read(self, bank: int, address: int, length: int) -> bytes:
+    async def read_device(self, bank: int, address: int, length: int) -> bytes:
+        """Read from a device on the bus: `address` has the device's memory type
+        in its top byte, `bank` is the device's index. The two boards want
+        different requests (see device_read_request)."""
+        return await self.read(bank, address, length, device = not self.smartlan_g)
+
+    async def read(self, bank: int, address: int, length: int, device: bool = False) -> bytes:
         """Read `length` bytes (any size) starting at `address` in `bank`."""
+        build = device_read_request if device else read_request
         data = bytearray()
         async with self._lock:
             limit = MAX_READ if self._key is None else MAX_READ_G
@@ -235,7 +259,7 @@ class Protocol:
                 part_address = address + len(data)
                 if self._key is None:
                     # SmartLAN/SI: the answer carries a trailing checksum byte.
-                    raw = await self._exchange(read_request(bank, part_address, size), size + 1)
+                    raw = await self._exchange(build(bank, part_address, size), size + 1)
                     payload, received = raw[:-1], raw[-1]
                     if checksum(payload) != received:
                         raise SmartLivingChecksumError(
@@ -243,7 +267,7 @@ class Protocol:
                         )
                 else:
                     # SmartLAN/G: AES already guards integrity, no checksum byte.
-                    payload = await self._exchange(read_request(bank, part_address, size), size)
+                    payload = await self._exchange(build(bank, part_address, size), size)
                 data += payload
         return bytes(data)
 
