@@ -444,6 +444,9 @@ async def test_output_states_and_events(panel):
     client = Client("127.0.0.1", panel.port)
     status = await client.read_status()
     events = await client.read_events(10)
+    assert await client.read_events(1, skip=1) == events[1:2]
+    assert await client.read_events(10, skip=1) == events[1:]
+    assert await client.read_events(10, skip=len(events)) == []
     await client.set_output("123456", 7, True)
     await client.close()
 

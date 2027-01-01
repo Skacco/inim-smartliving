@@ -1080,8 +1080,9 @@ class Client:
             ),
         )
 
-    async def read_events(self, count: int = 30) -> list[Event]:
-        """The newest `count` events, newest first. Read on a real 1050 and
+    async def read_events(self, count: int = 30, skip: int = 0) -> list[Event]:
+        """The newest `count` events, newest first, leaving out the `skip`
+        newest ones. Fewer than `count`: the log ends there. Read on a real 1050 and
         10100 with firmware 6.x; elsewhere at SmartLeague's addresses
         (LeggiLogger): check the result with parsing.plausible_events."""
         if self._model is None:
@@ -1103,7 +1104,7 @@ class Client:
             if pointer > capacity:
                 return []
         events = []
-        for back in range(count):
+        for back in range(skip, skip + count):
             if not full and back >= pointer:
                 break
             address = event_address(pointer, back, base & 0xFFFF, EVENT_LENGTH, capacity)
